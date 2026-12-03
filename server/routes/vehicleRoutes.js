@@ -16,6 +16,13 @@ const authorizeVehicleSyncAccess = (req, res, next) => {
     next();
 };
 
+const authorizeAmbulanceHistoryAccess = (req, res, next) => {
+    if (!['SUPER_ADMIN', 'ADMIN_ASET'].includes(req.user?.role)) {
+        return res.status(403).json({ error: 'Forbidden: Hanya Super Admin dan Admin Aset yang dapat mengakses riwayat ambulance' });
+    }
+    next();
+};
+
 // Public Routes
 router.get('/public', vehicleController.getAllVehicles);
 
@@ -96,6 +103,9 @@ router.get('/history', verifyToken, bookingCtrl.getVehicleRouteHistory);
 // Fallback route with parameter MUST be at the very bottom
 router.get('/ambulance-sync/status', verifyToken, authorizeVehicleSyncAccess, vehicleController.getAmbulanceSyncStatus);
 router.post('/ambulance-sync/run', verifyToken, authorizeVehicleSyncAccess, vehicleController.syncAmbulanceKm);
+router.get('/ambulance-trips', verifyToken, authorizeAmbulanceHistoryAccess, vehicleController.getAmbulanceTrips);
+router.post('/ambulance-trips/sync', verifyToken, authorizeAmbulanceHistoryAccess, vehicleController.syncAmbulanceTrips);
+router.get('/ambulance-trips/export', verifyToken, authorizeAmbulanceHistoryAccess, vehicleController.exportAmbulanceTripsExcel);
 
 router.get('/:id', verifyToken, vehicleController.getVehicleById);
 

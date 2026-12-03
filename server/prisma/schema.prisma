@@ -661,6 +661,7 @@ model Vehicle {
   inspections          VehicleInspection[]
   vehicleChecklists    VehicleChecklist[]
   maintenanceReminders VehicleMaintenanceReminder[]
+  ambulanceTrips       AmbulanceTrip[]
 
   // Checklist config
   requireDailyChecklist   Boolean @default(false)
@@ -2734,6 +2735,47 @@ model AiOfficeRunLog {
 
   @@index([staffRole])
   @@index([createdAt])
+}
+
+model AmbulanceTrip {
+  id                  Int       @id @default(autoincrement())
+  externalTripId      String    @unique // UUID trip dari API DEIPED
+  externalVehicleId   String?   // UUID ambulance dari API DEIPED
+  externalVehicleName String?   // Nama ambulance dari API DEIPED
+  plateNumber         String    // Plat nomor dari API DEIPED
+  normalizedPlate     String    // Plat nomor ternormalisasi untuk pencocokan lokal
+  vehicleId           Int?      // Relasi ke tabel Vehicle lokal (jika cocok plat)
+  vehicle             Vehicle?  @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+
+  serviceType         String    // antar_pasien | rujukan | pulang_rawat | jenazah | lainnya
+  startedAt           DateTime
+  finishedAt          DateTime?
+  startKm             Int
+  endKm               Int?
+  distanceKm          Int?
+  pickupArea          String?
+  destinationLabel    String?
+  destinationArea     String?
+  verifiedAt          DateTime?
+
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([vehicleId])
+  @@index([normalizedPlate])
+  @@index([serviceType])
+  @@index([startedAt])
+  @@index([verifiedAt])
+}
+
+model AmbulanceSyncState {
+  id                  Int       @id @default(autoincrement())
+  key                 String    @unique @default("deiped_ambulance_trips")
+  lastVerifiedSince   DateTime? // verified_at non-null terbesar yang sudah berhasil diproses
+  lastSyncedAt        DateTime?
+  totalTripsSynced    Int       @default(0)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 }
 
 

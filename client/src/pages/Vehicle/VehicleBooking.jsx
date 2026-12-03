@@ -20,6 +20,7 @@ import {
 
 import VehicleChecklistTab from './components/VehicleChecklistTab';
 import VehicleDiscrepancyTab from './components/VehicleDiscrepancyTab';
+import AmbulanceHistoryTab from './components/AmbulanceHistoryTab';
 
 import LiveTrackingMap from '../../components/LiveTrackingMap';
 
@@ -1135,6 +1136,8 @@ const VehicleBooking = () => {
 
     const canApprove = isSuperAdmin || isAdminAset || isPIC || isKabidSarpras;
 
+    const canViewAmbulanceHistory = ['SUPER_ADMIN', 'ADMIN_ASET'].includes(user.role);
+
     const tabs = [
         { id: 'CURRENT_FLEET', label: 'Daftar Kendaraan', icon: <Car size={16} /> },
         { id: 'CALENDAR', label: 'Kalender', icon: <Calendar size={16} /> },
@@ -1142,6 +1145,7 @@ const VehicleBooking = () => {
         { id: 'MY_REQUESTS', label: 'Permohonan Saya', icon: <User size={16} /> },
         ...((isSuperAdmin || isAdminAset || isPIC || isStaffKendaraan || isKabidSarpras) ? [{ id: 'CHECKLISTS', label: 'Ceklis Kendaraan', icon: <CheckCircle size={16} /> }] : []),
         ...((canApprove || isStaffKendaraan) ? [{ id: 'DISCREPANCIES', label: 'Audit & Diskrepansi KM', icon: <Gauge size={16} /> }] : []),
+        ...(canViewAmbulanceHistory ? [{ id: 'AMBULANCE_HISTORY', label: 'Riwayat Ambulance', icon: <Navigation2 size={16} /> }] : []),
         { id: 'USER_VIOLATIONS', label: 'Pelanggaran User', icon: <AlertCircle size={16} /> },
         ...(canApprove ? [{ id: 'HISTORY', label: 'Riwayat Seluruhnya', icon: <Clock size={16} /> }] : []),
         ...((isSuperAdmin || isAdminAset) ? [{ id: 'DRIVERS', label: 'Driver', icon: <Navigation2 size={16} /> }] : []),
@@ -1450,6 +1454,7 @@ const VehicleBooking = () => {
                 {activeTab === 'TRACKING_MAP' && <LiveTrackingMap />}
                 {activeTab === 'CHECKLISTS' && <VehicleChecklistTab vehicles={vehicles} currentUserProfile={currentUserProfile || user} isAdmin={isAdminAset || isSuperAdmin || isKabidSarpras} />}
                 {activeTab === 'DISCREPANCIES' && <VehicleDiscrepancyTab currentUserProfile={currentUserProfile} isAdmin={canApprove} />}
+                {activeTab === 'AMBULANCE_HISTORY' && canViewAmbulanceHistory && <AmbulanceHistoryTab showToast={showToast} />}
                 {activeTab === 'CURRENT_FLEET' && (
                     <div className="p-6">
                         {/* Search & Filter Bar */}

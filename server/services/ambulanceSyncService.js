@@ -1,7 +1,9 @@
 const { PrismaClient } = require('@prisma/client');
+const ExcelJS = require('exceljs');
 
 const defaultPrisma = new PrismaClient();
 const DEFAULT_TIMEOUT_MS = 15000;
+const TRIP_SYNC_STATE_KEY = 'deiped_ambulance_trips';
 
 let isSyncInProgress = false;
 let runtimeLastSync = {
@@ -104,7 +106,10 @@ async function fetchExternalAmbulances({
     apiUrl,
     apiToken,
     timeoutMs = DEFAULT_TIMEOUT_MS,
-    fetchImpl = globalThis.fetch
+    fetchImpl = globalThis.fetch,
+    verifiedSince = null,
+    verifiedAfterId = null,
+    limit = null
 }) {
     if (!apiUrl || !apiToken) {
         const err = new Error('Variabel environment AMBULANCE_API_URL dan AMBULANCE_API_TOKEN belum diatur di server/.env.');
@@ -116,7 +121,18 @@ async function fetchExternalAmbulances({
         throw new Error('Runtime Node.js tidak menyediakan fetch API.');
     }
 
-    const endpoint = resolveAmbulanceEndpoint(apiUrl);
+    const baseEndpoint = resolveAmbulanceEndpoint(apiUrl);
+    const endpointUrl = new URL(baseEndpoint);
+    if (verifiedSince) {
+        endpointUrl.searchParams.set('verified_since', verifiedSince);
+    }
+    if (verifiedAfterId) {
+        endpointUrl.searchParams.set('verified_after_id', verifiedAfterId);
+    }
+    if (limit !== null && limit !== undefined) {
+        endpointUrl.searchParams.set('limit', String(limit));
+    }
+    const endpoint = endpointUrl.toString();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -161,7 +177,9 @@ async function fetchExternalAmbulances({
 
         return {
             endpoint,
-            vehicles: payload.data.vehicles
+            vehicles: payload.data.vehicles,
+            hasMore: Boolean(payload.data.has_more),
+            nextCursor: payload.data.next_cursor || null
         };
     } catch (error) {
         if (error.name === 'AbortError') {
@@ -425,13 +443,387 @@ async function runScheduledAmbulanceSync() {
     try {
         const result = await syncAmbulanceOdometers({ triggeredBy: 'scheduler' });
         console.log(
-            `[AmbulanceSync] Scheduled sync done: matched=${result.summary.matchedCount}, updated=${result.summary.updatedCount}, unmatchedApi=${result.summary.unmatchedApiCount}`
+            `[AmbulanceSync] Scheduled KM sync done: matched=${result.summary.matchedCount}, updated=${result.summary.updatedCount}, unmatchedApi=${result.summary.unmatchedApiCount}`
+        );
+        const tripResult = await syncAmbulanceTrips({ triggeredBy: 'scheduler' });
+        console.log(
+            `[AmbulanceSync] Scheduled trips sync done: syncedTrips=${tripResult.syncedTrips}, mode=${tripResult.mode}`
         );
         return result;
     } catch (error) {
         console.error('[AmbulanceSync] Scheduled sync error:', error.message);
         return null;
     }
+}
+
+function parseOptionalDate(val) {
+    if (!val) return null;
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Synchronize verified ambulance trips from DEIPED `/ambulance/vehicles` API
+ * using incremental cursor pagination (`verified_since`, `verified_after_id`, `limit`).
+ */
+async function syncAmbulanceTrips({
+    fullSync = false,
+    triggeredBy = 'manual',
+    prismaClient = defaultPrisma,
+    fetchImpl = globalThis.fetch,
+    envSource = process.env
+} = {}) {
+    const cfg = getEnvConfig(envSource);
+    const syncState = await prismaClient.ambulanceSyncState.findUnique({
+        where: { key: TRIP_SYNC_STATE_KEY }
+    });
+
+    const useIncremental = !fullSync && Boolean(syncState?.lastVerifiedSince);
+    const localVehicles = await prismaClient.vehicle.findMany({
+        select: { id: true, name: true, plateNumber: true, type: true }
+    });
+    const localByPlate = new Map();
+    for (const v of localVehicles) {
+        const norm = normalizePlateNumber(v.plateNumber);
+        if (norm && !localByPlate.has(norm)) {
+            localByPlate.set(norm, v);
+        }
+    }
+
+    let cursorSince = useIncremental ? syncState.lastVerifiedSince.toISOString() : null;
+    let cursorAfterId = null;
+    let hasMore = true;
+    let pagesFetched = 0;
+    let syncedTrips = 0;
+    let maxVerifiedAt = syncState?.lastVerifiedSince ? new Date(syncState.lastVerifiedSince) : null;
+    const seenVehicles = new Set();
+
+    while (hasMore) {
+        const pageData = await fetchExternalAmbulances({
+            apiUrl: cfg.apiUrl,
+            apiToken: cfg.apiToken,
+            timeoutMs: cfg.timeoutMs,
+            fetchImpl,
+            verifiedSince: useIncremental ? cursorSince : null,
+            verifiedAfterId: useIncremental ? cursorAfterId : null,
+            limit: useIncremental ? 200 : null
+        });
+
+        pagesFetched += 1;
+
+        for (const extVeh of pageData.vehicles) {
+            seenVehicles.add(extVeh.id || extVeh.plate_number || extVeh.name);
+            const normPlate = normalizePlateNumber(extVeh.plate_number);
+            const matchedLocal = normPlate ? localByPlate.get(normPlate) : null;
+            const trips = Array.isArray(extVeh.trips) ? extVeh.trips : [];
+
+            for (const trip of trips) {
+                if (!trip?.id) continue;
+                const startedAt = parseOptionalDate(trip.started_at);
+                if (!startedAt) continue;
+
+                const finishedAt = parseOptionalDate(trip.finished_at);
+                const verifiedAt = parseOptionalDate(trip.verified_at);
+
+                if (verifiedAt && (!maxVerifiedAt || verifiedAt.getTime() > maxVerifiedAt.getTime())) {
+                    maxVerifiedAt = verifiedAt;
+                }
+
+                const startKmNum = Number.isFinite(Number(trip.start_km)) ? Math.round(Number(trip.start_km)) : 0;
+                const endKmNum = trip.end_km !== null && trip.end_km !== undefined && Number.isFinite(Number(trip.end_km))
+                    ? Math.round(Number(trip.end_km))
+                    : null;
+                const distanceKmNum = trip.distance_km !== null && trip.distance_km !== undefined && Number.isFinite(Number(trip.distance_km))
+                    ? Math.round(Number(trip.distance_km))
+                    : (endKmNum !== null ? Math.max(0, endKmNum - startKmNum) : null);
+
+                const payload = {
+                    externalVehicleId: extVeh.id ? String(extVeh.id) : null,
+                    externalVehicleName: extVeh.name || null,
+                    plateNumber: extVeh.plate_number || '-',
+                    normalizedPlate: normPlate || '-',
+                    vehicleId: matchedLocal ? matchedLocal.id : null,
+                    serviceType: trip.service_type || 'lainnya',
+                    startedAt,
+                    finishedAt,
+                    startKm: startKmNum,
+                    endKm: endKmNum,
+                    distanceKm: distanceKmNum,
+                    pickupArea: trip.pickup_area || '',
+                    destinationLabel: trip.destination_label || '',
+                    destinationArea: trip.destination_area || '',
+                    verifiedAt
+                };
+
+                await prismaClient.ambulanceTrip.upsert({
+                    where: { externalTripId: String(trip.id) },
+                    create: {
+                        externalTripId: String(trip.id),
+                        ...payload
+                    },
+                    update: payload
+                });
+
+                syncedTrips += 1;
+            }
+        }
+
+        if (useIncremental && pageData.hasMore && pageData.nextCursor?.verified_since) {
+            cursorSince = pageData.nextCursor.verified_since;
+            cursorAfterId = pageData.nextCursor.verified_after_id || null;
+            // Safety guard against infinite cursor loops
+            if (pagesFetched >= 50) break;
+        } else {
+            hasMore = false;
+        }
+    }
+
+    const totalCount = await prismaClient.ambulanceTrip.count();
+    const now = new Date();
+
+    await prismaClient.ambulanceSyncState.upsert({
+        where: { key: TRIP_SYNC_STATE_KEY },
+        create: {
+            key: TRIP_SYNC_STATE_KEY,
+            lastVerifiedSince: maxVerifiedAt,
+            lastSyncedAt: now,
+            totalTripsSynced: totalCount
+        },
+        update: {
+            lastVerifiedSince: maxVerifiedAt || undefined,
+            lastSyncedAt: now,
+            totalTripsSynced: totalCount
+        }
+    });
+
+    return {
+        mode: useIncremental ? 'incremental' : 'full',
+        triggeredBy,
+        pagesFetched,
+        vehiclesCount: seenVehicles.size,
+        syncedTrips,
+        totalStoredTrips: totalCount,
+        lastVerifiedSince: maxVerifiedAt ? maxVerifiedAt.toISOString() : null,
+        syncedAt: now.toISOString()
+    };
+}
+
+function buildAmbulanceTripWhere({ vehicleId, normalizedPlate, serviceType, startDate, endDate, search } = {}) {
+    const where = {};
+
+    if (vehicleId) {
+        const parsedId = parseInt(vehicleId, 10);
+        if (!isNaN(parsedId)) {
+            where.vehicleId = parsedId;
+        }
+    }
+    if (normalizedPlate) {
+        where.normalizedPlate = normalizePlateNumber(normalizedPlate);
+    }
+    if (serviceType && serviceType !== 'ALL') {
+        where.serviceType = serviceType;
+    }
+    if (startDate || endDate) {
+        where.startedAt = {};
+        if (startDate) {
+            const sd = new Date(startDate);
+            if (!isNaN(sd.getTime())) where.startedAt.gte = sd;
+        }
+        if (endDate) {
+            const ed = new Date(endDate);
+            if (!isNaN(ed.getTime())) {
+                ed.setHours(23, 59, 59, 999);
+                where.startedAt.lte = ed;
+            }
+        }
+    }
+    if (search && String(search).trim()) {
+        const q = String(search).trim();
+        where.OR = [
+            { externalVehicleName: { contains: q } },
+            { plateNumber: { contains: q } },
+            { pickupArea: { contains: q } },
+            { destinationLabel: { contains: q } },
+            { destinationArea: { contains: q } }
+        ];
+    }
+
+    return where;
+}
+
+async function getAmbulanceTrips({
+    vehicleId,
+    normalizedPlate,
+    serviceType,
+    startDate,
+    endDate,
+    search,
+    page = 1,
+    limit = 25,
+    prismaClient = defaultPrisma
+} = {}) {
+    const where = buildAmbulanceTripWhere({ vehicleId, normalizedPlate, serviceType, startDate, endDate, search });
+    const safePage = Math.max(1, parseInt(page, 10) || 1);
+    const safeLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 25));
+
+    const [trips, total, aggregate, groupedTypes, distinctVehicles, syncState] = await Promise.all([
+        prismaClient.ambulanceTrip.findMany({
+            where,
+            include: {
+                vehicle: { select: { id: true, name: true, plateNumber: true } }
+            },
+            orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+            skip: (safePage - 1) * safeLimit,
+            take: safeLimit
+        }),
+        prismaClient.ambulanceTrip.count({ where }),
+        prismaClient.ambulanceTrip.aggregate({
+            where,
+            _sum: { distanceKm: true }
+        }),
+        prismaClient.ambulanceTrip.groupBy({
+            by: ['serviceType'],
+            where,
+            _count: { _all: true }
+        }),
+        prismaClient.ambulanceTrip.findMany({
+            distinct: ['normalizedPlate'],
+            select: {
+                vehicleId: true,
+                externalVehicleName: true,
+                plateNumber: true,
+                normalizedPlate: true,
+                vehicle: { select: { id: true, name: true, plateNumber: true } }
+            },
+            orderBy: { plateNumber: 'asc' }
+        }),
+        prismaClient.ambulanceSyncState.findUnique({
+            where: { key: TRIP_SYNC_STATE_KEY }
+        })
+    ]);
+
+    const byServiceType = {
+        antar_pasien: 0,
+        rujukan: 0,
+        pulang_rawat: 0,
+        jenazah: 0,
+        lainnya: 0
+    };
+    for (const g of groupedTypes) {
+        if (Object.prototype.hasOwnProperty.call(byServiceType, g.serviceType)) {
+            byServiceType[g.serviceType] = g._count._all;
+        } else {
+            byServiceType.lainnya += g._count._all;
+        }
+    }
+
+    return {
+        trips,
+        pagination: {
+            total,
+            page: safePage,
+            limit: safeLimit,
+            totalPages: Math.max(1, Math.ceil(total / safeLimit))
+        },
+        summary: {
+            totalTrips: total,
+            totalDistanceKm: aggregate._sum.distanceKm || 0,
+            byServiceType
+        },
+        vehicles: distinctVehicles.map(v => ({
+            normalizedPlate: v.normalizedPlate,
+            plateNumber: v.vehicle?.plateNumber || v.plateNumber,
+            name: v.vehicle?.name || v.externalVehicleName || 'Ambulance',
+            vehicleId: v.vehicleId
+        })),
+        syncState: syncState ? {
+            lastVerifiedSince: syncState.lastVerifiedSince,
+            lastSyncedAt: syncState.lastSyncedAt,
+            totalTripsSynced: syncState.totalTripsSynced
+        } : null,
+        configured: isAmbulanceSyncConfigured()
+    };
+}
+
+const SERVICE_TYPE_LABELS = {
+    antar_pasien: 'Antar Pasien',
+    rujukan: 'Rujukan',
+    pulang_rawat: 'Pulang Rawat',
+    jenazah: 'Jenazah',
+    lainnya: 'Lainnya'
+};
+
+async function exportAmbulanceTripsExcel({
+    vehicleId,
+    normalizedPlate,
+    serviceType,
+    startDate,
+    endDate,
+    search,
+    prismaClient = defaultPrisma
+} = {}) {
+    const where = buildAmbulanceTripWhere({ vehicleId, normalizedPlate, serviceType, startDate, endDate, search });
+    const trips = await prismaClient.ambulanceTrip.findMany({
+        where,
+        include: {
+            vehicle: { select: { id: true, name: true, plateNumber: true } }
+        },
+        orderBy: [{ startedAt: 'desc' }, { id: 'desc' }]
+    });
+
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Riwayat Ambulance');
+
+    sheet.columns = [
+        { header: 'No', key: 'no', width: 6 },
+        { header: 'Ambulance', key: 'vehicleName', width: 24 },
+        { header: 'Plat Nomor', key: 'plateNumber', width: 15 },
+        { header: 'Jenis Layanan', key: 'serviceType', width: 16 },
+        { header: 'Waktu Berangkat', key: 'startedAt', width: 20 },
+        { header: 'Waktu Kembali', key: 'finishedAt', width: 20 },
+        { header: 'Area Jemput', key: 'pickupArea', width: 28 },
+        { header: 'Tujuan', key: 'destinationLabel', width: 26 },
+        { header: 'Area Tujuan', key: 'destinationArea', width: 28 },
+        { header: 'KM Awal', key: 'startKm', width: 12 },
+        { header: 'KM Akhir', key: 'endKm', width: 12 },
+        { header: 'Jarak (KM)', key: 'distanceKm', width: 12 },
+        { header: 'Diverifikasi', key: 'verifiedAt', width: 20 }
+    ];
+
+    sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    sheet.getRow(1).fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF1E40AF' }
+    };
+
+    const fmtDateTime = (d) => {
+        if (!d) return '-';
+        return new Date(d).toLocaleString('id-ID', {
+            day: '2-digit', month: '2-digit', year: 'numeric',
+            hour: '2-digit', minute: '2-digit'
+        });
+    };
+
+    trips.forEach((t, idx) => {
+        sheet.addRow({
+            no: idx + 1,
+            vehicleName: t.vehicle?.name || t.externalVehicleName || 'Ambulance',
+            plateNumber: t.vehicle?.plateNumber || t.plateNumber,
+            serviceType: SERVICE_TYPE_LABELS[t.serviceType] || t.serviceType,
+            startedAt: fmtDateTime(t.startedAt),
+            finishedAt: fmtDateTime(t.finishedAt),
+            pickupArea: t.pickupArea || '-',
+            destinationLabel: t.destinationLabel || '-',
+            destinationArea: t.destinationArea || '-',
+            startKm: t.startKm,
+            endKm: t.endKm ?? '-',
+            distanceKm: t.distanceKm ?? '-',
+            verifiedAt: fmtDateTime(t.verifiedAt)
+        });
+    });
+
+    return workbook;
 }
 
 module.exports = {
@@ -442,6 +834,9 @@ module.exports = {
     fetchExternalAmbulances,
     indexExternalVehiclesByPlate,
     syncAmbulanceOdometers,
+    syncAmbulanceTrips,
+    getAmbulanceTrips,
+    exportAmbulanceTripsExcel,
     isAmbulanceSyncConfigured,
     runScheduledAmbulanceSync
 };

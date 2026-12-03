@@ -1691,3 +1691,58 @@ exports.syncAmbulanceKm = async (req, res) => {
         res.status(error.statusCode || 500).json({ error: error.message });
     }
 };
+
+exports.getAmbulanceTrips = async (req, res) => {
+    try {
+        const { vehicleId, normalizedPlate, serviceType, startDate, endDate, search, page, limit } = req.query;
+        const result = await ambulanceSyncService.getAmbulanceTrips({
+            vehicleId,
+            normalizedPlate,
+            serviceType,
+            startDate,
+            endDate,
+            search,
+            page,
+            limit
+        });
+        res.json(result);
+    } catch (error) {
+        console.error('getAmbulanceTrips Error:', error);
+        res.status(error.statusCode || 500).json({ error: error.message });
+    }
+};
+
+exports.syncAmbulanceTrips = async (req, res) => {
+    try {
+        const { fullSync = false } = req.body || {};
+        const result = await ambulanceSyncService.syncAmbulanceTrips({
+            fullSync: Boolean(fullSync),
+            triggeredBy: req.user?.name || req.user?.username || 'manual'
+        });
+        res.json(result);
+    } catch (error) {
+        console.error('syncAmbulanceTrips Error:', error);
+        res.status(error.statusCode || 500).json({ error: error.message });
+    }
+};
+
+exports.exportAmbulanceTripsExcel = async (req, res) => {
+    try {
+        const { vehicleId, normalizedPlate, serviceType, startDate, endDate, search } = req.query;
+        const workbook = await ambulanceSyncService.exportAmbulanceTripsExcel({
+            vehicleId,
+            normalizedPlate,
+            serviceType,
+            startDate,
+            endDate,
+            search
+        });
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename=Riwayat_Perjalanan_Ambulance_${Date.now()}.xlsx`);
+        await workbook.xlsx.write(res);
+        res.end();
+    } catch (error) {
+        console.error('exportAmbulanceTripsExcel Error:', error);
+        res.status(error.statusCode || 500).json({ error: error.message });
+    }
+};
