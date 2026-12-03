@@ -987,6 +987,7 @@ export const SalesTab = ({
   const [copied, setCopied] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [paymentModal, setPaymentModal] = useState({ open: false, sale: null });
+  const [sendingReminderId, setSendingReminderId] = useState(null);
 
   const handleCopyPublicLink = () => {
     const url = `${window.location.origin}/pesan-seragam`;
@@ -1039,6 +1040,54 @@ export const SalesTab = ({
     return allItems.some(i => i.status === 'INDENT' || i.status === 'TIDAK_TERSEDIA');
   };
 
+  // Cek apakah seluruh item aktif pesanan sudah SEDIA (tanpa PENDING/INDENT/TIDAK_TERSEDIA/BACKORDER) dan > 30 hari
+  const getReadyOverdueInfo = (sale) => {
+    if (!sale) return { isOverdue30: false, daysReady: 0 };
+    const isDone = ['SELESAI', 'COMPLETED', 'CANCELLED', 'BATAL'].includes(sale.status);
+    if (isDone) return { isOverdue30: false, daysReady: 0 };
+
+    const { allItems } = getSaleItemsAndNd(sale);
+    if (allItems.length === 0) return { isOverdue30: false, daysReady: 0 };
+
+    const hasBlockingStatus = allItems.some(i =>
+      ['PENDING', 'INDENT', 'TIDAK_TERSEDIA', 'BACKORDER'].includes(i.status || 'PENDING')
+    );
+    const hasSedia = allItems.some(i => i.status === 'SEDIA');
+    if (hasBlockingStatus || !hasSedia) return { isOverdue30: false, daysReady: 0 };
+
+    const refDate = new Date(sale.updatedAt || sale.createdAt || 0);
+    if (isNaN(refDate.getTime())) return { isOverdue30: false, daysReady: 0 };
+
+    const daysReady = Math.floor((Date.now() - refDate.getTime()) / (24 * 60 * 60 * 1000));
+    return { isOverdue30: daysReady > 30, daysReady };
+  };
+
+  const getLastPickupReminderDate = (sale) => {
+    const match = sale?.note?.match(/\[PICKUP_REMINDER:([^\]]+)\]/);
+    if (!match?.[1]) return null;
+    const d = new Date(match[1]);
+    return isNaN(d.getTime()) ? match[1] : d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+  };
+
+  const handleSendPickupReminder = async (sale) => {
+    if (!sale || sendingReminderId) return;
+    let phone = sale.customerPhone;
+    if (!phone) {
+      phone = prompt('Nomor WhatsApp pemesan belum tersedia. Masukkan Nomor WA Pemesan:');
+      if (!phone) return;
+    }
+    try {
+      setSendingReminderId(sale.id);
+      const res = await api.post(`/uniforms/sales/${sale.id}/send-pickup-reminder`, { phone });
+      alert(res.data?.message || 'Pengingat pengambilan seragam berhasil dikirim via WhatsApp!');
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Gagal mengirimkan pengingat WhatsApp');
+    } finally {
+      setSendingReminderId(null);
+    }
+  };
+
   // Helper untuk menentukan prioritas sorting:
   // 1: PENDING (Paling atas)
   // 2: PROSES dengan Item INDENT (Tinggi)
@@ -1067,23 +1116,19 @@ export const SalesTab = ({
     let proses = 0;
     let completed = 0;
     let overdue30 = 0;
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const safeSales = Array.isArray(unitFilteredSales) ? unitFilteredSales : [];
 
     safeSales.forEach(s => {
       if (!s) return;
       const isDone = s.status === 'SELESAI' || s.status === 'COMPLETED' || s.status === 'CANCELLED' || s.status === 'BATAL';
       const hasIndent = checkSaleHasIndent(s);
-      const { allItems } = getSaleItemsAndNd(s);
-      const isReady = s.status === 'PROSES' || s.status === 'SEDIA' || allItems.some(i => i.status === 'SEDIA');
-      const orderDate = new Date(s.updatedAt || s.createdAt || 0);
 
       if (s.status === 'PENDING') pending++;
       if (hasIndent && !isDone) indent++;
       if ((s.status === 'PROSES' || s.status === 'SEDIA') && !hasIndent) proses++;
       if (s.status === 'SELESAI' || s.status === 'COMPLETED') completed++;
 
-      if (!isDone && isReady && orderDate <= thirtyDaysAgo) {
+      if (getReadyOverdueInfo(s).isOverdue30) {
         overdue30++;
       }
     });
@@ -1095,7 +1140,6 @@ export const SalesTab = ({
   // Khusus status SELESAI diurutkan berdasarkan waktu selesai (completedAt) terbaru
   const sortedAndFilteredSales = useMemo(() => {
     let list = Array.isArray(unitFilteredSales) ? [...unitFilteredSales] : [];
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     // Filter status jika dipilih
     if (statusFilter === 'PENDING') {
@@ -1107,14 +1151,7 @@ export const SalesTab = ({
     } else if (statusFilter === 'COMPLETED') {
       list = list.filter(s => s?.status === 'SELESAI' || s?.status === 'COMPLETED');
     } else if (statusFilter === 'OVERDUE30') {
-      list = list.filter(s => {
-        if (!s) return false;
-        const isDone = s.status === 'SELESAI' || s.status === 'COMPLETED' || s.status === 'CANCELLED' || s.status === 'BATAL';
-        const { allItems } = getSaleItemsAndNd(s);
-        const isReady = s.status === 'PROSES' || s.status === 'SEDIA' || allItems.some(i => i.status === 'SEDIA');
-        const orderDate = new Date(s.updatedAt || s.createdAt || 0);
-        return !isDone && isReady && orderDate <= thirtyDaysAgo;
-      });
+      list = list.filter(s => getReadyOverdueInfo(s).isOverdue30);
     }
 
     // Urutkan berdasarkan prioritas status lalu tanggal terbaru
@@ -1405,9 +1442,8 @@ export const SalesTab = ({
             const indentItems = sAllItems.filter(i => i.status === 'INDENT' || i.status === 'TIDAK_TERSEDIA');
             const sediaItems = sAllItems.filter(i => i.status === 'SEDIA');
             const isCompleted = s.status === 'SELESAI' || s.status === 'COMPLETED';
-            const orderDateObj = new Date(s.updatedAt || s.createdAt || 0);
-            const diffDays = Math.floor((Date.now() - orderDateObj) / (1000 * 60 * 60 * 24));
-            const isOverdue30 = (s.status === 'PROSES' || s.status === 'SEDIA' || sediaItems.length > 0) && !isCompleted && s.status !== 'BATAL' && s.status !== 'CANCELLED' && diffDays >= 30;
+            const { isOverdue30, daysReady } = getReadyOverdueInfo(s);
+            const lastReminderStr = isOverdue30 ? getLastPickupReminderDate(s) : null;
             const isEven = idx % 2 === 0;
 
             return (
@@ -1480,7 +1516,7 @@ export const SalesTab = ({
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                     {isOverdue30 && (
                       <span className="text-[10px] font-black text-rose-700 bg-rose-100 border border-rose-200 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-                        🚨 Siap {diffDays} Hari
+                        🚨 Siap {daysReady} Hari
                       </span>
                     )}
                     {indentItems.length > 0 && !isCompleted && (
@@ -1697,6 +1733,19 @@ export const SalesTab = ({
                     </button>
                   )}
 
+                  {!isViewOnly && s.type === 'RETAIL' && isOverdue30 && (
+                    <button
+                      type="button"
+                      disabled={sendingReminderId === s.id}
+                      onClick={() => handleSendPickupReminder(s)}
+                      className="text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 py-1.5 px-2.5 rounded-xl inline-flex items-center justify-center gap-1 text-center cursor-pointer disabled:opacity-50"
+                      title={`Semua item sudah siap ${daysReady} hari. Kirim pengingat ambil via WhatsApp${lastReminderStr ? ` (Terakhir diingatkan: ${lastReminderStr})` : ''}`}
+                    >
+                      {sendingReminderId === s.id ? <Loader2 size={11} className="animate-spin" /> : <Send size={11} />}
+                      <span>Ingatkan Ambil ({daysReady}h){lastReminderStr ? ' ✓' : ''}</span>
+                    </button>
+                  )}
+
                   {!isViewOnly && openModal && (
                     <button 
                       type="button"
@@ -1858,9 +1907,8 @@ export const SalesTab = ({
               const indentItems = sAllItems.filter(i => i.status === 'INDENT' || i.status === 'TIDAK_TERSEDIA');
               const sediaItems = sAllItems.filter(i => i.status === 'SEDIA');
               const isCompleted = s.status === 'SELESAI' || s.status === 'COMPLETED';
-              const orderDateObj = new Date(s.updatedAt || s.createdAt || 0);
-              const diffDays = Math.floor((Date.now() - orderDateObj) / (1000 * 60 * 60 * 24));
-              const isOverdue30 = (s.status === 'PROSES' || s.status === 'SEDIA' || sediaItems.length > 0) && !isCompleted && s.status !== 'BATAL' && s.status !== 'CANCELLED' && diffDays >= 30;
+              const { isOverdue30, daysReady } = getReadyOverdueInfo(s);
+              const lastReminderStr = isOverdue30 ? getLastPickupReminderDate(s) : null;
 
               return (
                 <React.Fragment key={s.id}>
@@ -1888,7 +1936,7 @@ export const SalesTab = ({
                       </div>
                       {isOverdue30 && (
                         <div className="text-[10px] font-black text-rose-700 bg-rose-100/90 border border-rose-200 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 mt-1">
-                          🚨 Siap {diffDays} Hari
+                          🚨 Siap {daysReady} Hari
                         </div>
                       )}
                       {indentItems.length > 0 && !isCompleted && (
@@ -2180,6 +2228,18 @@ export const SalesTab = ({
                             title="Kirimkan Tagihan / Pengingat Resmi ke WhatsApp Pemesan"
                           >
                             <Send size={10} /> WA Tagihan
+                          </button>
+                        )}
+                        {!isViewOnly && s.type === 'RETAIL' && isOverdue30 && (
+                          <button
+                            type="button"
+                            disabled={sendingReminderId === s.id}
+                            onClick={() => handleSendPickupReminder(s)}
+                            className="text-[10px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-300 px-2 py-0.5 rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            title={`Semua item sudah siap ${daysReady} hari. Kirim pengingat ambil via WhatsApp${lastReminderStr ? ` (Terakhir diingatkan: ${lastReminderStr})` : ''}`}
+                          >
+                            {sendingReminderId === s.id ? <Loader2 size={10} className="animate-spin" /> : <Send size={10} />}
+                            <span>Ingatkan Ambil ({daysReady}h){lastReminderStr ? ' ✓' : ''}</span>
                           </button>
                         )}
                         {!isViewOnly && openModal && (

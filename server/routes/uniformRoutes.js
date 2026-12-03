@@ -126,6 +126,7 @@ router.post('/sales/:id/fulfill', authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET']), 
 router.put('/sales/:id/payment', c.updateSalePayment);
 router.put('/sales/:id/deadline', authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET', 'KABID_SARPRAS']), c.updateSaleDeadline);
 router.post('/sales/:id/send-billing-wa', authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET', 'KABID_SARPRAS']), c.sendSpmbBillingWhatsApp);
+router.post('/sales/:id/send-pickup-reminder', authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET', 'KABID_SARPRAS']), c.sendPickupReminderWhatsApp);
 router.post('/sales/batch-send-billing-wa', authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET', 'KABID_SARPRAS']), c.batchSendSpmbBillingWhatsApp);
 
 // Exchange (Tukar Ukuran)

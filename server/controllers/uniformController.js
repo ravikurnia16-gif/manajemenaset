@@ -2552,11 +2552,7 @@ exports.exportSalesToExcel = async (req, res) => {
         }
 
         if (isOverdue30Days === 'true') {
-            data = data.filter(s => {
-                const isReady = s.status === 'PROSES' || s.status === 'SEDIA' || (s.items && s.items.some(i => i.status === 'SEDIA'));
-                const orderDate = new Date(s.updatedAt || s.createdAt);
-                return isReady && orderDate <= thirtyDaysAgo;
-            });
+            data = data.filter(s => getReadyOverdueInfo(s).isOverdue30);
         }
 
         const workbook = new ExcelJS.Workbook();
@@ -2871,6 +2867,143 @@ exports.sendSpmbBillingWhatsApp = async (req, res) => {
         });
     } catch (error) {
         console.error('sendSpmbBillingWhatsApp Error:', error);
+        res.status(500).json({ error: error.message });
+    }
+};
+
+// Helper: cek apakah seluruh item aktif pesanan sudah SEDIA (tanpa PENDING/INDENT/TIDAK_TERSEDIA/BACKORDER) dan > 30 hari
+const getReadyOverdueInfo = (sale) => {
+    if (!sale) return { isOverdue30: false, daysReady: 0 };
+    const isDone = ['SELESAI', 'COMPLETED', 'CANCELLED', 'BATAL'].includes(sale.status);
+    if (isDone) return { isOverdue30: false, daysReady: 0 };
+
+    const items = Array.isArray(sale.items) ? sale.items : [];
+    const ndStatuses = [];
+    if (sale.note && typeof sale.note === 'string' && sale.note.includes('[NAMADADA')) {
+        const matches = [...sale.note.matchAll(/\[(NAMADADA(?:_PUTIH|_COKLAT)?):(\d+):(\d+)(?::([A-Z_]+))?\]/g)];
+        for (const m of matches) {
+            ndStatuses.push(m[4] || 'PENDING');
+        }
+    }
+
+    const allStatuses = [...items.map(i => i.status || 'PENDING'), ...ndStatuses];
+    if (allStatuses.length === 0) return { isOverdue30: false, daysReady: 0 };
+
+    const hasBlockingStatus = allStatuses.some(st => ['PENDING', 'INDENT', 'TIDAK_TERSEDIA', 'BACKORDER'].includes(st));
+    const hasSedia = allStatuses.some(st => st === 'SEDIA');
+    if (hasBlockingStatus || !hasSedia) return { isOverdue30: false, daysReady: 0 };
+
+    const refDate = new Date(sale.updatedAt || sale.createdAt || 0);
+    if (isNaN(refDate.getTime())) return { isOverdue30: false, daysReady: 0 };
+
+    const daysReady = Math.floor((Date.now() - refDate.getTime()) / (24 * 60 * 60 * 1000));
+    return { isOverdue30: daysReady > 30, daysReady };
+};
+
+exports.sendPickupReminderWhatsApp = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { phone } = req.body || {};
+
+        const sale = await prisma.uniformSale.findUnique({
+            where: { id: parseInt(id) },
+            include: {
+                warehouse: { select: { id: true, name: true } },
+                items: {
+                    include: {
+                        pickupWarehouse: { select: { id: true, name: true } },
+                        variant: { include: { item: true } }
+                    }
+                }
+            }
+        });
+
+        if (!sale) return res.status(404).json({ error: 'Pesanan tidak ditemukan' });
+        if (sale.type !== 'RETAIL') {
+            return res.status(400).json({ error: 'Pengingat pengambilan hanya berlaku untuk pesanan Warid (Wali Murid).' });
+        }
+
+        const { isOverdue30, daysReady } = getReadyOverdueInfo(sale);
+        if (!isOverdue30) {
+            return res.status(400).json({
+                error: 'Pesanan belum memenuhi syarat pengingat (harus semua item berstatus SEDIA tanpa indent/pending dan lebih dari 30 hari).'
+            });
+        }
+
+        const targetPhone = phone || sale.customerPhone;
+        if (!targetPhone) return res.status(400).json({ error: 'Nomor WhatsApp pemesan tidak tersedia' });
+
+        // Susun daftar item yang siap diambil
+        const readyLines = [];
+        const warehouseNames = new Set();
+        for (const item of (sale.items || [])) {
+            if (item.status === 'SEDIA') {
+                const label = `${item.itemName || item.variant?.item?.name || 'Seragam'}${item.size && item.size !== '-' ? ` (${item.size})` : ''}`;
+                readyLines.push(`• ${label} x${item.qty}`);
+                if (item.pickupWarehouse?.name) warehouseNames.add(item.pickupWarehouse.name);
+            }
+        }
+        if (sale.note && sale.note.includes('[NAMADADA')) {
+            const matches = [...sale.note.matchAll(/\[(NAMADADA(?:_PUTIH|_COKLAT)?):(\d+):(\d+)(?::([A-Z_]+))?\]/g)];
+            for (const m of matches) {
+                if ((m[4] || 'PENDING') === 'SEDIA') {
+                    const ndLabel = m[1] === 'NAMADADA_PUTIH' ? 'Nama Dada (Bordir) - Putih' : m[1] === 'NAMADADA_COKLAT' ? 'Nama Dada (Bordir) - Coklat' : 'Nama Dada (Bordir)';
+                    readyLines.push(`• ${ndLabel} x${m[2]}`);
+                }
+            }
+        }
+
+        const pickupLocationText = warehouseNames.size > 0
+            ? Array.from(warehouseNames).join(', ')
+            : (sale.warehouse?.name || 'Gudang Seragam Yayasan Dar El-Iman');
+
+        const sisaTagihan = Math.max(0, (sale.totalAmount || 0) - (sale.paidAmount || 0));
+        const paymentLine = sale.paymentStatus === 'PAID'
+            ? `• Status Pembayaran: *LUNAS*`
+            : `• Sisa Tagihan: *Rp ${sisaTagihan.toLocaleString('id-ID')}* (${sale.paymentStatus === 'PARTIAL' ? 'PARSIAL' : 'BELUM LUNAS'})`;
+
+        const clientUrl = process.env.CLIENT_URL || 'https://sarpras.dareliman.or.id';
+        const invoiceLink = `${clientUrl}/public/invoice-seragam/${sale.id}`;
+        const recipientName = sale.customerName || sale.studentName || 'Bapak/Ibu Wali Murid';
+        const studentInfo = sale.studentName && sale.studentName !== sale.customerName
+            ? `\n• Nama Siswa: *${sale.studentName}*${sale.targetUnit ? ` (${sale.targetUnit})` : ''}`
+            : (sale.targetUnit ? `\n• Unit: *${sale.targetUnit}*` : '');
+
+        const message = `*PENGINGAT PENGAMBILAN PESANAN SERAGAM*\n*YAYASAN DAR EL-IMAN PADANG*\n\n` +
+            `Assalamu'alaikum Warahmatullahi Wabarakatuh,\n` +
+            `Yth. *${recipientName}*\n\n` +
+            `Kami informasikan bahwa seluruh pesanan seragam Anda dengan nomor invoice *${sale.code}* telah berstatus *SIAP DIAMBIL (SEDIA)* selama *${daysReady} hari* dan hingga saat ini belum diambil.${studentInfo}\n\n` +
+            `📦 *RINCIAN SERAGAM SIAP DIAMBIL:*\n` +
+            `${readyLines.join('\n')}\n\n` +
+            `📍 *Lokasi Pengambilan:* ${pickupLocationText}\n` +
+            `${paymentLine}\n\n` +
+            `📄 *Detail Invoice:*\n${invoiceLink}\n\n` +
+            `Mohon kesediaannya untuk segera mengambil pesanan tersebut di lokasi pengambilan. Apabila sudah mengambil atau ada kendala, silakan konfirmasi ke admin.\n\n` +
+            `Syukron, Jazakumullahu Khairan Katsiran.\n\n` +
+            `*Admin Seragam Bidang Sarana Yayasan Dar El-Iman*`;
+
+        await sendMessage(targetPhone, message);
+
+        // Simpan jejak tanggal pengingat terakhir di note & update nomor WA jika baru diisi
+        const todayStr = new Date().toISOString().split('T')[0];
+        const cleanNote = (sale.note || '').replace(/\[PICKUP_REMINDER:[^\]]*\]/g, '').trim();
+        const updatedNote = (cleanNote ? cleanNote + '\n' : '') + `[PICKUP_REMINDER:${todayStr}]`;
+        await prisma.uniformSale.update({
+            where: { id: parseInt(id) },
+            data: {
+                ...(phone && phone !== sale.customerPhone ? { customerPhone: phone } : {}),
+                note: updatedNote
+            }
+        });
+
+        res.json({
+            message: `Pengingat pengambilan berhasil dikirim ke ${recipientName} (${targetPhone})!`,
+            phone: targetPhone,
+            daysReady,
+            remindedAt: todayStr
+        });
+    } catch (error) {
+        console.error('sendPickupReminderWhatsApp Error:', error);
         res.status(500).json({ error: error.message });
     }
 };
