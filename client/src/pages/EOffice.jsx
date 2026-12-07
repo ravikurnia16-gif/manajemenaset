@@ -8,6 +8,7 @@ import dayjs from 'dayjs';
 import { ArrowLeft, CheckCircle, XCircle, UserPlus, PlayCircle, Wrench, Sparkles, AlertTriangle, Info, Plus, Loader2, ClipboardList, UserCheck, HardHat, Cog, CheckCircle2, Trash2, LayoutDashboard, Inbox, Send, FileText, Tag, Archive, X, ArrowRight, ShieldCheck, Search, ChevronRight, Download, FileSignature, Filter, MoreVertical, Eye, Printer, Trash, Clock, QrCode, AlertCircle, Paperclip, Edit2, Calendar, Save, MessageSquare, Phone, Users, ListOrdered } from 'lucide-react';
 import SignaturePad from '../components/SignaturePad';
 import ProcurementAssignmentOrderModal from '../components/ProcurementAssignmentOrderModal';
+import WhatsAppWebTab from './EOffice/WhatsAppWebTab';
 const BULAN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 const BULAN_FULL = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 
@@ -2872,6 +2873,7 @@ const EOffice = () => {
     };
 
     const renderContent = () => {
+        if (tab === 'whatsapp') return <WhatsAppWebTab />;
         if (tab === 'dashboard') return (
             <DashboardView
                 stats={stats}
@@ -2947,6 +2949,7 @@ const EOffice = () => {
                     { id: 'manajemen-dokumen', label: 'Dokumen', icon: <Archive size={14} /> },
                     { id: 'invoice', label: 'Invoice', icon: <FileText size={14} /> },
                     { id: 'lainnya', label: 'Lainnya', icon: <Tag size={14} /> },
+                    { id: 'whatsapp', label: 'WhatsApp', icon: <MessageSquare size={14} /> },
                 ].map((t) => (
                     <button
                         key={t.id}

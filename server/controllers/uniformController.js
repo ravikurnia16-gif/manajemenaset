@@ -5,22 +5,36 @@ const xlsx = require('xlsx');
 const ExcelJS = require('exceljs');
 
 // ========== HELPER: Generate Code ==========
-const generateCode = async (prefix, model) => {
+const generateCode = async (prefix, model, dbClient = prisma) => {
     const year = new Date().getFullYear();
     const pattern = `${prefix}/${year}/`;
 
-    const last = await prisma[model].findFirst({
+    const existingRows = await dbClient[model].findMany({
         where: { code: { startsWith: pattern } },
-        orderBy: { code: 'desc' }
+        select: { code: true }
     });
 
-    let seq = 1;
-    if (last) {
-        const parts = last.code.split('/');
-        const lastSeq = parseInt(parts[parts.length - 1]);
-        if (!isNaN(lastSeq)) seq = lastSeq + 1;
+    let maxSeq = 0;
+    const usedPrefixes = new Set();
+    for (const row of existingRows) {
+        if (!row?.code) continue;
+        usedPrefixes.add(row.code);
+        const parts = row.code.split('/');
+        const tail = parts[parts.length - 1] || '';
+        const basePart = tail.split('-')[0];
+        const num = parseInt(basePart, 10);
+        if (!isNaN(num) && num > maxSeq) {
+            maxSeq = num;
+        }
     }
-    return `${pattern}${seq.toString().padStart(3, '0')}`;
+
+    let seq = maxSeq + 1;
+    let candidate = `${pattern}${seq.toString().padStart(3, '0')}`;
+    while (usedPrefixes.has(candidate) || [...usedPrefixes].some((c) => c.startsWith(`${candidate}-`))) {
+        seq++;
+        candidate = `${pattern}${seq.toString().padStart(3, '0')}`;
+    }
+    return candidate;
 };
 
 // ========== WAREHOUSE ==========
@@ -2130,7 +2144,7 @@ exports.createStockTransaction = async (req, res) => {
             const created = [];
 
             // Generate a single base code for the whole transaction batch
-            const baseCode = await generateCode('TRX/SRG', 'uniformStockTransaction');
+            const baseCode = await generateCode('TRX/SRG', 'uniformStockTransaction', tx);
 
             for (let i = 0; i < itemsList.length; i++) {
                 const item = itemsList[i];

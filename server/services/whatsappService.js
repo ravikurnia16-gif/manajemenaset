@@ -844,3 +844,73 @@ exports.pruneOldGroupChatMessages = async (retentionDays = 90) => {
         return 0;
     }
 };
+
+exports.listRecentChats = async (limit = 30) => {
+    if (connectionStatus !== 'CONNECTED' || !waClient) {
+        return { connected: false, status: connectionStatus, chats: [] };
+    }
+    const allChats = await waClient.getChats();
+    const sorted = (allChats || [])
+        .slice()
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+        .slice(0, Math.min(50, Math.max(1, parseInt(limit, 10) || 30)));
+
+    return {
+        connected: true,
+        status: connectionStatus,
+        chats: sorted.map((c) => ({
+            id: c.id?._serialized || '',
+            name: c.name || c.id?.user || 'Chat',
+            isGroup: Boolean(c.isGroup),
+            unreadCount: c.unreadCount || 0,
+            timestamp: c.timestamp || 0,
+            lastMessage: c.lastMessage?.body
+                ? String(c.lastMessage.body).slice(0, 120)
+                : (c.lastMessage?.hasMedia ? '[Media]' : '')
+        }))
+    };
+};
+
+exports.getChatMessages = async (chatId, limit = 30) => {
+    if (connectionStatus !== 'CONNECTED' || !waClient) {
+        throw Object.assign(new Error('WhatsApp Web belum terhubung.'), { statusCode: 400 });
+    }
+    const chat = await waClient.getChatById(chatId);
+    if (!chat) {
+        throw Object.assign(new Error('Chat tidak ditemukan.'), { statusCode: 404 });
+    }
+    const msgs = await chat.fetchMessages({ limit: Math.min(60, Math.max(1, parseInt(limit, 10) || 30)) });
+    return (msgs || []).map((m) => ({
+        id: m.id?._serialized || m.id?.id || String(m.timestamp),
+        body: m.body || (m.hasMedia ? `[Media: ${m.type || 'file'}]` : ''),
+        fromMe: Boolean(m.fromMe),
+        timestamp: m.timestamp || 0,
+        author: m._data?.notifyName || m.author || '',
+        type: m.type || 'chat',
+        hasMedia: Boolean(m.hasMedia)
+    }));
+};
+
+exports.sendChatMessageDirect = async (chatId, message) => {
+    if (connectionStatus !== 'CONNECTED' || !waClient) {
+        throw Object.assign(new Error('WhatsApp Web belum terhubung.'), { statusCode: 400 });
+    }
+    if (!chatId || !message || !String(message).trim()) {
+        throw Object.assign(new Error('Pesan tidak boleh kosong.'), { statusCode: 400 });
+    }
+    let targetId = String(chatId).trim();
+    if (!targetId.includes('@')) {
+        let digits = targetId.replace(/\D/g, '');
+        if (digits.startsWith('0')) digits = `62${digits.slice(1)}`;
+        else if (digits.startsWith('8')) digits = `62${digits}`;
+        targetId = `${digits}@c.us`;
+    }
+    const sent = await waClient.sendMessage(targetId, String(message).trim());
+    return {
+        id: sent?.id?._serialized || String(Date.now()),
+        chatId: targetId,
+        body: String(message).trim(),
+        fromMe: true,
+        timestamp: Math.floor(Date.now() / 1000)
+    };
+};

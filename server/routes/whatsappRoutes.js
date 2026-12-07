@@ -8,7 +8,10 @@ const {
     getOutboxMessages,
     getOutboxStats,
     deleteOutboxMessage,
-    clearOutbox
+    clearOutbox,
+    listRecentChats,
+    getChatMessages,
+    sendChatMessageDirect
 } = require('../services/whatsappService');
 const { verifyToken } = require('../middleware/authMiddleware');
 
@@ -23,6 +26,72 @@ const authorizeKabidSarpras = (req, res, next) => {
     }
     next();
 };
+
+// Middleware untuk E-Office WhatsApp Web: Kepala Bidang Sarana & Admin Aset
+const authorizeEOfficeWa = (req, res, next) => {
+    const role = req.user.role || '';
+    const pos = (req.user.position || '').toLowerCase();
+    const allowed =
+        role === 'SUPER_ADMIN' ||
+        role === 'KABID_SARPRAS' ||
+        role === 'ADMIN_ASET' ||
+        pos.includes('kepala bidang sarana') ||
+        pos.includes('manajemen aset') ||
+        pos.includes('admin aset');
+    if (!allowed) {
+        return res.status(403).json({ error: 'Akses ditolak. Khusus Kepala Bidang Sarana dan Admin Aset.' });
+    }
+    next();
+};
+
+// --- E-OFFICE WHATSAPP WEB VIEW (KEPALA BIDANG SARANA & ADMIN ASET) ---
+router.get('/web/status', verifyToken, authorizeEOfficeWa, (req, res) => {
+    res.json(getWhatsAppStatus());
+});
+
+router.get('/web/chats', verifyToken, authorizeEOfficeWa, async (req, res) => {
+    try {
+        const result = await listRecentChats(req.query.limit || 30);
+        res.json(result);
+    } catch (error) {
+        console.error('[WA Web] List chats error:', error.message);
+        res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memuat daftar chat WhatsApp' });
+    }
+});
+
+router.get('/web/chats/:chatId/messages', verifyToken, authorizeEOfficeWa, async (req, res) => {
+    try {
+        const messages = await getChatMessages(req.params.chatId, req.query.limit || 30);
+        res.json({ messages });
+    } catch (error) {
+        console.error('[WA Web] Get messages error:', error.message);
+        res.status(error.statusCode || 500).json({ error: error.message || 'Gagal memuat pesan WhatsApp' });
+    }
+});
+
+router.post('/web/chats/:chatId/send', verifyToken, authorizeEOfficeWa, async (req, res) => {
+    try {
+        const sent = await sendChatMessageDirect(req.params.chatId, req.body?.message);
+        res.json({ success: true, message: sent });
+    } catch (error) {
+        console.error('[WA Web] Send message error:', error.message);
+        res.status(error.statusCode || 500).json({ error: error.message || 'Gagal mengirim pesan WhatsApp' });
+    }
+});
+
+router.post('/web/send-new', verifyToken, authorizeEOfficeWa, async (req, res) => {
+    try {
+        const { phone, message } = req.body || {};
+        if (!phone || !String(phone).trim()) {
+            return res.status(400).json({ error: 'Nomor WhatsApp tujuan wajib diisi.' });
+        }
+        const sent = await sendChatMessageDirect(phone, message);
+        res.json({ success: true, message: sent });
+    } catch (error) {
+        console.error('[WA Web] Send new message error:', error.message);
+        res.status(error.statusCode || 500).json({ error: error.message || 'Gagal mengirim pesan WhatsApp' });
+    }
+});
 
 // --- OUTBOX / KERANJANG PESAN TERTUNDA ---
 router.get('/outbox', verifyToken, authorizeKabidSarpras, (req, res) => {
