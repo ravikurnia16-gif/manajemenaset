@@ -132,6 +132,55 @@ const initializeWhatsApp = () => {
         connectionStatus = 'DISCONNECTED';
     });
 
+    // Lightweight RAM-safe cache for recent chats & messages (max 80 chats, 40 msgs/chat)
+    const recentChatCache = global.__waRecentChatCache || (global.__waRecentChatCache = new Map());
+    const recentMsgCache = global.__waRecentMsgCache || (global.__waRecentMsgCache = new Map());
+
+    const recordMessageToCache = (msg, fallbackName = null) => {
+        try {
+            const chatId = msg.fromMe ? (msg.to || msg.from) : msg.from;
+            if (!chatId || chatId === 'status@broadcast') return;
+            const isGroup = chatId.endsWith('@g.us');
+            const ts = msg.timestamp || Math.floor(Date.now() / 1000);
+            const body = msg.body || (msg.hasMedia ? `[Media: ${msg.type || 'file'}]` : '');
+            const displayName = fallbackName || msg._data?.notifyName || msg.pushname || chatId.split('@')[0];
+
+            const existing = recentChatCache.get(chatId);
+            recentChatCache.set(chatId, {
+                id: chatId,
+                name: existing?.name && existing.name !== chatId.split('@')[0] ? existing.name : displayName,
+                isGroup,
+                unreadCount: msg.fromMe ? 0 : ((existing?.unreadCount || 0) + 1),
+                timestamp: ts,
+                lastMessage: String(body).slice(0, 120)
+            });
+            if (recentChatCache.size > 80) {
+                const oldestKey = recentChatCache.keys().next().value;
+                recentChatCache.delete(oldestKey);
+            }
+
+            const msgList = recentMsgCache.get(chatId) || [];
+            const msgId = msg.id?._serialized || msg.id?.id || `${ts}_${Math.random().toString(36).slice(2, 7)}`;
+            if (!msgList.some((m) => m.id === msgId)) {
+                msgList.push({
+                    id: msgId,
+                    body,
+                    fromMe: Boolean(msg.fromMe),
+                    timestamp: ts,
+                    author: msg._data?.notifyName || msg.author || '',
+                    type: msg.type || 'chat',
+                    hasMedia: Boolean(msg.hasMedia)
+                });
+                if (msgList.length > 40) msgList.shift();
+                recentMsgCache.set(chatId, msgList);
+            }
+        } catch {}
+    };
+
+    waClient.on('message_create', (msg) => {
+        recordMessageToCache(msg);
+    });
+
     // AI BOT Message Listener
     waClient.on('message', async (msg) => {
         try {
@@ -879,11 +928,17 @@ exports.listRecentChats = async (limit = 30) => {
     if (chatList.length === 0 && waClient.pupPage) {
         try {
             const storeChats = await waClient.pupPage.evaluate((lim) => {
-                const models = window.Store?.Chat?.getModelsArray
-                    ? window.Store.Chat.getModelsArray()
-                    : (window.Store?.Chat?._models || []);
+                let models = [];
+                if (window.Store?.Chat?.getModelsArray) {
+                    models = window.Store.Chat.getModelsArray();
+                } else if (window.Store?.Chat?._models) {
+                    const raw = window.Store.Chat._models;
+                    if (Array.isArray(raw)) models = raw;
+                    else if (typeof raw.values === 'function') models = Array.from(raw.values());
+                    else models = Object.values(raw);
+                }
                 return models
-                    .filter((c) => c && c.id && c.id._serialized)
+                    .filter((c) => c && c.id && c.id._serialized && c.id._serialized !== 'status@broadcast')
                     .sort((a, b) => (b.t || 0) - (a.t || 0))
                     .slice(0, lim)
                     .map((c) => {
@@ -899,7 +954,7 @@ exports.listRecentChats = async (limit = 30) => {
                         };
                     });
             }, maxItems);
-            if (Array.isArray(storeChats)) {
+            if (Array.isArray(storeChats) && storeChats.length > 0) {
                 chatList = storeChats;
             }
         } catch (storeErr) {
@@ -912,7 +967,7 @@ exports.listRecentChats = async (limit = 30) => {
         try {
             const contacts = await waClient.getContacts();
             chatList = (contacts || [])
-                .filter((c) => c && c.id?._serialized && (c.isGroup || c.isMyContact || c.id.server === 'g.us'))
+                .filter((c) => c && c.id?._serialized && c.id._serialized !== 'status@broadcast' && (c.isGroup || c.isMyContact || c.id.server === 'g.us'))
                 .slice(0, maxItems)
                 .map((c) => ({
                     id: c.id._serialized,
@@ -927,10 +982,56 @@ exports.listRecentChats = async (limit = 30) => {
         }
     }
 
+    // 4. Gabungkan dengan cache pesan masuk/keluar & riwayat GroupChatMessage di DB
+    const mergedMap = new Map();
+    for (const c of chatList) {
+        if (c.id) mergedMap.set(c.id, c);
+    }
+    const cacheMap = global.__waRecentChatCache;
+    if (cacheMap) {
+        for (const [cid, c] of cacheMap.entries()) {
+            const prev = mergedMap.get(cid);
+            if (!prev || (c.timestamp || 0) >= (prev.timestamp || 0)) {
+                mergedMap.set(cid, {
+                    ...(prev || {}),
+                    ...c,
+                    name: (prev?.name && prev.name !== cid.split('@')[0]) ? prev.name : c.name
+                });
+            }
+        }
+    }
+    if (mergedMap.size < maxItems) {
+        try {
+            const dbGroups = await prisma.groupChatMessage.findMany({
+                distinct: ['groupId'],
+                orderBy: { createdAt: 'desc' },
+                take: 20,
+                select: { groupId: true, groupName: true, message: true, createdAt: true }
+            });
+            for (const g of dbGroups) {
+                if (g.groupId && !mergedMap.has(g.groupId)) {
+                    mergedMap.set(g.groupId, {
+                        id: g.groupId,
+                        name: g.groupName || g.groupId.split('@')[0],
+                        isGroup: true,
+                        unreadCount: 0,
+                        timestamp: Math.floor(new Date(g.createdAt).getTime() / 1000),
+                        lastMessage: String(g.message || '').slice(0, 120)
+                    });
+                }
+            }
+        } catch {}
+    }
+
+    const finalChats = Array.from(mergedMap.values())
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+        .slice(0, maxItems);
+
+    console.log(`[WA Web] listRecentChats returned ${finalChats.length} chats`);
     return {
         connected: true,
         status: connectionStatus,
-        chats: chatList
+        chats: finalChats
     };
 };
 
@@ -974,10 +1075,36 @@ exports.getChatMessages = async (chatId, limit = 30) => {
                     hasMedia: Boolean(m.type && m.type !== 'chat')
                 }));
             }, chatId, maxMsgs);
-            return Array.isArray(storeMsgs) ? storeMsgs : [];
+            if (Array.isArray(storeMsgs) && storeMsgs.length > 0) {
+                return storeMsgs;
+            }
         } catch (storeErr) {
             console.warn('[WA Web] Store.Chat messages fallback failed:', storeErr.message || storeErr);
         }
+    }
+
+    const msgCacheMap = global.__waRecentMsgCache;
+    if (msgCacheMap && msgCacheMap.has(chatId)) {
+        return msgCacheMap.get(chatId).slice(-maxMsgs);
+    }
+
+    if (String(chatId).endsWith('@g.us')) {
+        try {
+            const dbMsgs = await prisma.groupChatMessage.findMany({
+                where: { groupId: chatId },
+                orderBy: { createdAt: 'desc' },
+                take: maxMsgs
+            });
+            return dbMsgs.reverse().map((m) => ({
+                id: m.messageId || String(m.id),
+                body: m.message || '',
+                fromMe: Boolean(m.isBot),
+                timestamp: Math.floor(new Date(m.createdAt).getTime() / 1000),
+                author: m.senderName || '',
+                type: 'chat',
+                hasMedia: false
+            }));
+        } catch {}
     }
 
     return [];
