@@ -924,7 +924,7 @@ exports.listRecentChats = async (limit = 30) => {
         console.warn('[WA Web] getChats() failed, trying Store.Chat fallback:', err.message || err);
     }
 
-    // 2. Fallback langsung ke Store.Chat di pupPage (menghindari bug ChatFactory whatsapp-web.js)
+    // 2. Fallback langsung ke Store.Chat di pupPage (per-item try/catch agar Meta AI / newsletter tidak menggagalkan semua)
     if (chatList.length === 0 && waClient.pupPage) {
         try {
             const storeChats = await waClient.pupPage.evaluate((lim) => {
@@ -937,22 +937,24 @@ exports.listRecentChats = async (limit = 30) => {
                     else if (typeof raw.values === 'function') models = Array.from(raw.values());
                     else models = Object.values(raw);
                 }
-                return models
-                    .filter((c) => c && c.id && c.id._serialized && c.id._serialized !== 'status@broadcast')
-                    .sort((a, b) => (b.t || 0) - (a.t || 0))
-                    .slice(0, lim)
-                    .map((c) => {
+                const out = [];
+                for (const c of models) {
+                    try {
+                        const cid = c?.id?._serialized;
+                        if (!cid || cid === 'status@broadcast' || cid.endsWith('@newsletter')) continue;
                         const msgs = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : [];
                         const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
-                        return {
-                            id: c.id._serialized,
-                            name: c.formattedTitle || c.name || c.contact?.pushname || c.id.user || 'Chat',
-                            isGroup: Boolean(c.isGroup || c.id.server === 'g.us'),
+                        out.push({
+                            id: cid,
+                            name: c.formattedTitle || c.name || c.contact?.pushname || c.id?.user || 'Chat',
+                            isGroup: Boolean(c.isGroup || c.id?.server === 'g.us'),
                             unreadCount: c.unreadCount || 0,
                             timestamp: c.t || 0,
                             lastMessage: last?.body ? String(last.body).slice(0, 120) : (last?.type && last.type !== 'chat' ? `[${last.type}]` : '')
-                        };
-                    });
+                        });
+                    } catch {}
+                }
+                return out.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, lim);
             }, maxItems);
             if (Array.isArray(storeChats) && storeChats.length > 0) {
                 chatList = storeChats;
@@ -960,6 +962,37 @@ exports.listRecentChats = async (limit = 30) => {
         } catch (storeErr) {
             console.warn('[WA Web] Store.Chat fallback failed:', storeErr.message || storeErr);
         }
+    }
+
+    // 2b. Fallback DOM #pane-side jika Store.Chat tidak terekspose
+    if (chatList.length === 0 && waClient.pupPage) {
+        try {
+            const domChats = await waClient.pupPage.evaluate((lim) => {
+                const items = Array.from(document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]'));
+                const out = [];
+                for (const el of items.slice(0, lim)) {
+                    try {
+                        const titleEl = el.querySelector('span[title]');
+                        const name = titleEl?.getAttribute('title') || '';
+                        if (!name) continue;
+                        const spans = Array.from(el.querySelectorAll('span[title]'));
+                        const lastMsg = spans.length > 1 ? (spans[spans.length - 1].getAttribute('title') || '') : '';
+                        out.push({
+                            id: `dom:${name}`,
+                            name,
+                            isGroup: false,
+                            unreadCount: 0,
+                            timestamp: Math.floor(Date.now() / 1000) - out.length,
+                            lastMessage: lastMsg.slice(0, 120)
+                        });
+                    } catch {}
+                }
+                return out;
+            }, maxItems);
+            if (Array.isArray(domChats) && domChats.length > 0) {
+                chatList = domChats;
+            }
+        } catch {}
     }
 
     // 3. Fallback ke getContacts() jika Store.Chat juga kosong
@@ -1061,19 +1094,38 @@ exports.getChatMessages = async (chatId, limit = 30) => {
 
     if (waClient.pupPage) {
         try {
-            const storeMsgs = await waClient.pupPage.evaluate((cid, lim) => {
-                const c = window.Store?.Chat?.get ? window.Store.Chat.get(cid) : null;
+            const storeMsgs = await waClient.pupPage.evaluate(async (cid, lim) => {
+                let c = window.Store?.Chat?.get ? window.Store.Chat.get(cid) : null;
+                if (!c && window.Store?.WidFactory?.createWid && window.Store?.FindChat?.findOrCreateLatestChat) {
+                    try {
+                        const wid = window.Store.WidFactory.createWid(cid);
+                        const found = await window.Store.FindChat.findOrCreateLatestChat(wid);
+                        c = found?.chat || found || null;
+                    } catch {}
+                }
                 if (!c) return [];
-                const arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : [];
-                return arr.slice(-lim).map((m) => ({
-                    id: m.id?._serialized || m.id?.id || String(m.t || Date.now()),
-                    body: m.body || (m.type && m.type !== 'chat' ? `[${m.type}]` : ''),
-                    fromMe: Boolean(m.id?.fromMe),
-                    timestamp: m.t || 0,
-                    author: m.notifyName || m.author?.user || '',
-                    type: m.type || 'chat',
-                    hasMedia: Boolean(m.type && m.type !== 'chat')
-                }));
+                let arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : [];
+                if (arr.length < lim && window.Store?.ConversationMsgs?.loadEarlierMsgs) {
+                    try {
+                        await window.Store.ConversationMsgs.loadEarlierMsgs(c);
+                        arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : arr;
+                    } catch {}
+                }
+                const out = [];
+                for (const m of arr.slice(-lim)) {
+                    try {
+                        out.push({
+                            id: m.id?._serialized || m.id?.id || String(m.t || Date.now()),
+                            body: m.body || (m.type && m.type !== 'chat' ? `[${m.type}]` : ''),
+                            fromMe: Boolean(m.id?.fromMe),
+                            timestamp: m.t || 0,
+                            author: m.notifyName || m.author?.user || '',
+                            type: m.type || 'chat',
+                            hasMedia: Boolean(m.type && m.type !== 'chat')
+                        });
+                    } catch {}
+                }
+                return out;
             }, chatId, maxMsgs);
             if (Array.isArray(storeMsgs) && storeMsgs.length > 0) {
                 return storeMsgs;
