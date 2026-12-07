@@ -12,6 +12,7 @@ export default function WhatsAppWebTab() {
     const [loadingStatus, setLoadingStatus] = useState(true);
     const [chats, setChats] = useState([]);
     const [loadingChats, setLoadingChats] = useState(false);
+    const [chatError, setChatError] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedChat, setSelectedChat] = useState(null);
     const [messages, setMessages] = useState([]);
@@ -26,11 +27,13 @@ export default function WhatsAppWebTab() {
 
     const fetchChats = useCallback(async () => {
         setLoadingChats(true);
+        setChatError('');
         try {
             const res = await api.get('/whatsapp/web/chats', { params: { limit: 30 } });
             setChats(res.data?.chats || []);
         } catch (err) {
             console.error('Failed to fetch WA chats:', err);
+            setChatError(err.response?.data?.error || 'Gagal memuat daftar chat WhatsApp.');
         } finally {
             setLoadingChats(false);
         }
@@ -259,6 +262,11 @@ export default function WhatsAppWebTab() {
                         </div>
 
                         <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+                            {chatError && (
+                                <div className="p-3 m-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold">
+                                    {chatError}
+                                </div>
+                            )}
                             {loadingChats && chats.length === 0 ? (
                                 <div className="p-8 text-center text-xs text-slate-400">Memuat daftar chat...</div>
                             ) : filteredChats.length === 0 ? (

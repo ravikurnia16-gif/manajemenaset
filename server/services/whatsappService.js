@@ -849,25 +849,88 @@ exports.listRecentChats = async (limit = 30) => {
     if (connectionStatus !== 'CONNECTED' || !waClient) {
         return { connected: false, status: connectionStatus, chats: [] };
     }
-    const allChats = await waClient.getChats();
-    const sorted = (allChats || [])
-        .slice()
-        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-        .slice(0, Math.min(50, Math.max(1, parseInt(limit, 10) || 30)));
+    const maxItems = Math.min(50, Math.max(1, parseInt(limit, 10) || 30));
+    let chatList = [];
+
+    // 1. Coba waClient.getChats()
+    try {
+        const allChats = await waClient.getChats();
+        if (Array.isArray(allChats) && allChats.length > 0) {
+            chatList = allChats
+                .slice()
+                .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+                .slice(0, maxItems)
+                .map((c) => ({
+                    id: c.id?._serialized || '',
+                    name: c.name || c.id?.user || 'Chat',
+                    isGroup: Boolean(c.isGroup),
+                    unreadCount: c.unreadCount || 0,
+                    timestamp: c.timestamp || 0,
+                    lastMessage: c.lastMessage?.body
+                        ? String(c.lastMessage.body).slice(0, 120)
+                        : (c.lastMessage?.hasMedia ? '[Media]' : '')
+                }));
+        }
+    } catch (err) {
+        console.warn('[WA Web] getChats() failed, trying Store.Chat fallback:', err.message || err);
+    }
+
+    // 2. Fallback langsung ke Store.Chat di pupPage (menghindari bug ChatFactory whatsapp-web.js)
+    if (chatList.length === 0 && waClient.pupPage) {
+        try {
+            const storeChats = await waClient.pupPage.evaluate((lim) => {
+                const models = window.Store?.Chat?.getModelsArray
+                    ? window.Store.Chat.getModelsArray()
+                    : (window.Store?.Chat?._models || []);
+                return models
+                    .filter((c) => c && c.id && c.id._serialized)
+                    .sort((a, b) => (b.t || 0) - (a.t || 0))
+                    .slice(0, lim)
+                    .map((c) => {
+                        const msgs = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : [];
+                        const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+                        return {
+                            id: c.id._serialized,
+                            name: c.formattedTitle || c.name || c.contact?.pushname || c.id.user || 'Chat',
+                            isGroup: Boolean(c.isGroup || c.id.server === 'g.us'),
+                            unreadCount: c.unreadCount || 0,
+                            timestamp: c.t || 0,
+                            lastMessage: last?.body ? String(last.body).slice(0, 120) : (last?.type && last.type !== 'chat' ? `[${last.type}]` : '')
+                        };
+                    });
+            }, maxItems);
+            if (Array.isArray(storeChats)) {
+                chatList = storeChats;
+            }
+        } catch (storeErr) {
+            console.warn('[WA Web] Store.Chat fallback failed:', storeErr.message || storeErr);
+        }
+    }
+
+    // 3. Fallback ke getContacts() jika Store.Chat juga kosong
+    if (chatList.length === 0) {
+        try {
+            const contacts = await waClient.getContacts();
+            chatList = (contacts || [])
+                .filter((c) => c && c.id?._serialized && (c.isGroup || c.isMyContact || c.id.server === 'g.us'))
+                .slice(0, maxItems)
+                .map((c) => ({
+                    id: c.id._serialized,
+                    name: c.name || c.pushname || c.number || c.id.user || 'Kontak',
+                    isGroup: Boolean(c.isGroup || c.id.server === 'g.us'),
+                    unreadCount: 0,
+                    timestamp: 0,
+                    lastMessage: ''
+                }));
+        } catch (contactErr) {
+            console.warn('[WA Web] getContacts() fallback failed:', contactErr.message || contactErr);
+        }
+    }
 
     return {
         connected: true,
         status: connectionStatus,
-        chats: sorted.map((c) => ({
-            id: c.id?._serialized || '',
-            name: c.name || c.id?.user || 'Chat',
-            isGroup: Boolean(c.isGroup),
-            unreadCount: c.unreadCount || 0,
-            timestamp: c.timestamp || 0,
-            lastMessage: c.lastMessage?.body
-                ? String(c.lastMessage.body).slice(0, 120)
-                : (c.lastMessage?.hasMedia ? '[Media]' : '')
-        }))
+        chats: chatList
     };
 };
 
@@ -875,20 +938,49 @@ exports.getChatMessages = async (chatId, limit = 30) => {
     if (connectionStatus !== 'CONNECTED' || !waClient) {
         throw Object.assign(new Error('WhatsApp Web belum terhubung.'), { statusCode: 400 });
     }
-    const chat = await waClient.getChatById(chatId);
-    if (!chat) {
-        throw Object.assign(new Error('Chat tidak ditemukan.'), { statusCode: 404 });
+    const maxMsgs = Math.min(60, Math.max(1, parseInt(limit, 10) || 30));
+
+    try {
+        const chat = await waClient.getChatById(chatId);
+        if (chat) {
+            const msgs = await chat.fetchMessages({ limit: maxMsgs });
+            return (msgs || []).map((m) => ({
+                id: m.id?._serialized || m.id?.id || String(m.timestamp),
+                body: m.body || (m.hasMedia ? `[Media: ${m.type || 'file'}]` : ''),
+                fromMe: Boolean(m.fromMe),
+                timestamp: m.timestamp || 0,
+                author: m._data?.notifyName || m.author || '',
+                type: m.type || 'chat',
+                hasMedia: Boolean(m.hasMedia)
+            }));
+        }
+    } catch (err) {
+        console.warn('[WA Web] getChatById/fetchMessages failed, trying Store.Chat fallback:', err.message || err);
     }
-    const msgs = await chat.fetchMessages({ limit: Math.min(60, Math.max(1, parseInt(limit, 10) || 30)) });
-    return (msgs || []).map((m) => ({
-        id: m.id?._serialized || m.id?.id || String(m.timestamp),
-        body: m.body || (m.hasMedia ? `[Media: ${m.type || 'file'}]` : ''),
-        fromMe: Boolean(m.fromMe),
-        timestamp: m.timestamp || 0,
-        author: m._data?.notifyName || m.author || '',
-        type: m.type || 'chat',
-        hasMedia: Boolean(m.hasMedia)
-    }));
+
+    if (waClient.pupPage) {
+        try {
+            const storeMsgs = await waClient.pupPage.evaluate((cid, lim) => {
+                const c = window.Store?.Chat?.get ? window.Store.Chat.get(cid) : null;
+                if (!c) return [];
+                const arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : [];
+                return arr.slice(-lim).map((m) => ({
+                    id: m.id?._serialized || m.id?.id || String(m.t || Date.now()),
+                    body: m.body || (m.type && m.type !== 'chat' ? `[${m.type}]` : ''),
+                    fromMe: Boolean(m.id?.fromMe),
+                    timestamp: m.t || 0,
+                    author: m.notifyName || m.author?.user || '',
+                    type: m.type || 'chat',
+                    hasMedia: Boolean(m.type && m.type !== 'chat')
+                }));
+            }, chatId, maxMsgs);
+            return Array.isArray(storeMsgs) ? storeMsgs : [];
+        } catch (storeErr) {
+            console.warn('[WA Web] Store.Chat messages fallback failed:', storeErr.message || storeErr);
+        }
+    }
+
+    return [];
 };
 
 exports.sendChatMessageDirect = async (chatId, message) => {
