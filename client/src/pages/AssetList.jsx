@@ -1,9 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
-import { Download, Upload, Plus, Search, Filter, Edit, Trash2, Building2, MapPin, Printer, QrCode, CheckCircle, XCircle, AlertCircle, ArrowLeftRight, Store, Tag, Snowflake, Fan, Laptop, Monitor, Table2, User, Projector, Droplets, LayoutGrid, Sparkles } from 'lucide-react';
+import { Download, Upload, Plus, Search, Filter, Edit, Trash2, Building2, MapPin, Printer, QrCode, CheckCircle, XCircle, AlertCircle, ArrowLeftRight, Store, Tag, Snowflake, Fan, Laptop, Monitor, Table2, User, Projector, Droplets, LayoutGrid, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import { LabelPrint, BatchLabelPrint } from '../components/LabelPrint';
 import KIRPrint from '../components/KIRPrint';
+import RoomValidationView from '../components/RoomValidationView';
 import { useReactToPrint } from 'react-to-print';
 import api from '../lib/axios';
 
@@ -81,7 +82,14 @@ const AssetList = ({ validationMode = false }) => {
             : (currentUser.unitId?.toString() || '')
     );
     const [selectedRoom, setSelectedRoom] = useState(savedFilters?.selectedRoom || '');
+    const [viewMode, setViewMode] = useState(validationMode ? 'ROOM_VALIDATION' : 'TABLE'); // 'TABLE' | 'ROOM_VALIDATION'
+    const [roomValRoomId, setRoomValRoomId] = useState(savedFilters?.selectedRoom || '');
+    const [roomValDirty, setRoomValDirty] = useState(false);
     const isReadOnlyUser = currentUser.role === 'USER';
+    const isValidationGlobalAdmin =
+        isGlobalAdmin ||
+        ['KABID_SARPRAS', 'KEPALA_BIDANG', 'AUDITOR'].includes(currentUser.role) ||
+        (currentUser.position || '').toLowerCase().includes('kepala bidang sarana');
 
     useEffect(() => {
         if (queryUnitId && isGlobalAdmin) {
@@ -192,7 +200,7 @@ const AssetList = ({ validationMode = false }) => {
                 semanticSearch: isSemanticSearch,
                 validationStatus: validationFilter,
                 unitId: selectedUnit,
-                roomId: selectedRoom,
+                roomId: selectedRoom === 'NO_ROOM' ? '' : selectedRoom,
                 condition: selectedCondition,
                 categoryId: selectedCategory
             };
@@ -738,14 +746,51 @@ const AssetList = ({ validationMode = false }) => {
             {/* Header */}
             <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-100">
                 <div className="w-full lg:w-auto">
-                    <h1 className="text-xl sm:text-2xl font-bold bg-gradient-to-r from-slate-800 to-slate-600 bg-clip-text text-transparent">
-                        {validationMode ? 'Validasi Aset' : 'Daftar Aset'}
-                    </h1>
+                    <div className="flex flex-wrap items-center gap-3">
+                        <h1 className="text-xl sm:text-2xl font-bold bg-gradient-to-r from-slate-800 to-slate-600 bg-clip-text text-transparent">
+                            {viewMode === 'ROOM_VALIDATION' ? 'Validasi Aset Per Ruangan' : (validationMode ? 'Validasi Aset' : 'Daftar Aset')}
+                        </h1>
+                        <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setViewMode('TABLE');
+                                    if (roomValDirty) {
+                                        setRoomValDirty(false);
+                                        fetchData();
+                                    }
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                    viewMode === 'TABLE'
+                                        ? 'bg-white text-slate-800 shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-800'
+                                }`}
+                            >
+                                <Table2 size={14} /> Tabel Aset
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (selectedRoom) setRoomValRoomId(selectedRoom);
+                                    setViewMode('ROOM_VALIDATION');
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                    viewMode === 'ROOM_VALIDATION'
+                                        ? 'bg-emerald-600 text-white shadow-sm'
+                                        : 'text-emerald-700 hover:bg-emerald-50'
+                                }`}
+                            >
+                                <ClipboardCheck size={14} /> Validasi Per Ruangan
+                            </button>
+                        </div>
+                    </div>
                     <div className="flex flex-col sm:flex-row sm:items-center gap-2 mt-1">
                         <p className="text-slate-500 text-xs sm:text-sm">
-                            {validationMode ? 'Verifikasi dan validasi data aset' : 'Monitor aset per unit dan ruangan'}
+                            {viewMode === 'ROOM_VALIDATION'
+                                ? 'Pilih ruangan untuk melihat rekap nama aset + jumlah unit dan validasi cepat'
+                                : (validationMode ? 'Verifikasi dan validasi data aset' : 'Monitor aset per unit dan ruangan')}
                         </p>
-                        {selectedIds.length > 0 && (
+                        {viewMode === 'TABLE' && selectedIds.length > 0 && (
                             <div className="flex flex-wrap gap-2 animate-in zoom-in-95 duration-200">
                                 <button
                                     onClick={() => openValidationModal(selectedIds, 'VALIDATED')}
@@ -1137,6 +1182,27 @@ const AssetList = ({ validationMode = false }) => {
                 )
             }
 
+            {/* MODE VALIDASI PER RUANGAN (REKAP GRUP NAMA ASET + JUMLAH) */}
+            {viewMode === 'ROOM_VALIDATION' ? (
+                <RoomValidationView
+                    units={units}
+                    allRooms={rooms}
+                    selectedUnit={selectedUnit}
+                    onUnitChange={(u) => setSelectedUnit(u)}
+                    selectedRoom={roomValRoomId}
+                    onRoomChange={(rmId) => {
+                        setRoomValRoomId(rmId);
+                        if (rmId && rmId !== 'NO_ROOM') {
+                            setSelectedRoom(rmId);
+                        }
+                    }}
+                    isGlobalAdmin={isValidationGlobalAdmin}
+                    isReadOnlyUser={isReadOnlyUser}
+                    onPrintKIR={roomValRoomId && roomValRoomId !== 'NO_ROOM' ? prepareKIR : null}
+                    onValidationMutated={() => setRoomValDirty(true)}
+                />
+            ) : (
+                <>
             {/* Summary Dashboard */}
             {!summaryLoading && (summary.keywordCounts.length > 0 || summary.categories.length > 0) && (
                 <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
@@ -1573,6 +1639,8 @@ const AssetList = ({ validationMode = false }) => {
                     </div>
                 </div>
             </div>
+                </>
+            )}
 
             {/* Disposal Modal */}
             {

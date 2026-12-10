@@ -1272,3 +1272,509 @@ exports.getAssetSummary = async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 };
+
+// =========================================================================
+// VALIDASI CEPAT PER RUANGAN (REKAP GRUP NAMA ASET + EDIT CEPAT INLINE)
+// =========================================================================
+
+async function resolveValidationUnitScope(req) {
+    const { role, unitId, position } = req.user || {};
+    const pos = (position || '').toLowerCase();
+    const isGlobalAdmin =
+        ['SUPER_ADMIN', 'ADMIN_ASET', 'KEPALA_BIDANG', 'BIDANG_IT', 'KABID_SARPRAS', 'AUDITOR'].includes(role) ||
+        pos.includes('kepala bidang sarana') ||
+        pos.includes('manajemen aset');
+
+    let allowedUnitIds = unitId ? [parseInt(unitId, 10)] : [];
+    if (!isGlobalAdmin && unitId) {
+        const userUnit = await prisma.unit.findUnique({ where: { id: parseInt(unitId, 10) } });
+        if (userUnit && userUnit.name.startsWith('Kantor Yayasan -')) {
+            const parentUnit = await prisma.unit.findFirst({ where: { name: 'Kantor Yayasan' } });
+            if (parentUnit) allowedUnitIds.push(parentUnit.id);
+        }
+    }
+    return { isGlobalAdmin, allowedUnitIds };
+}
+
+exports.getRoomValidationOverview = async (req, res) => {
+    try {
+        const { isGlobalAdmin, allowedUnitIds } = await resolveValidationUnitScope(req);
+        const { unitId: filterUnitId } = req.query;
+
+        const assetWhere = {};
+        const roomWhere = {};
+
+        if (!isGlobalAdmin) {
+            assetWhere.unitId = { in: allowedUnitIds };
+            roomWhere.unitId = { in: allowedUnitIds };
+        }
+
+        if (filterUnitId && String(filterUnitId).trim() !== '') {
+            const parsedUnit = parseInt(filterUnitId, 10);
+            if (!isNaN(parsedUnit) && (isGlobalAdmin || allowedUnitIds.includes(parsedUnit))) {
+                assetWhere.unitId = parsedUnit;
+                roomWhere.unitId = parsedUnit;
+            }
+        }
+
+        const [roomsList, groupedStats] = await Promise.all([
+            prisma.room.findMany({
+                where: roomWhere,
+                include: {
+                    unit: { select: { id: true, name: true, code: true } }
+                },
+                orderBy: [{ name: 'asc' }]
+            }),
+            prisma.asset.groupBy({
+                by: ['roomId', 'validationStatus'],
+                where: assetWhere,
+                _count: { _all: true }
+            })
+        ]);
+
+        const statsMap = new Map();
+        const ensureBucket = (key) => {
+            if (!statsMap.has(key)) {
+                statsMap.set(key, { total: 0, validated: 0, unverified: 0, needsUpdate: 0, rejected: 0 });
+            }
+            return statsMap.get(key);
+        };
+
+        const totals = { total: 0, validated: 0, unverified: 0, needsUpdate: 0, rejected: 0 };
+
+        for (const row of groupedStats) {
+            const key = row.roomId === null ? 'NO_ROOM' : String(row.roomId);
+            const bucket = ensureBucket(key);
+            const cnt = row._count._all;
+            const st = row.validationStatus || 'UNVERIFIED';
+
+            bucket.total += cnt;
+            totals.total += cnt;
+
+            if (st === 'VALIDATED') {
+                bucket.validated += cnt;
+                totals.validated += cnt;
+            } else if (st === 'NEEDS_UPDATE') {
+                bucket.needsUpdate += cnt;
+                totals.needsUpdate += cnt;
+            } else if (st === 'REJECTED') {
+                bucket.rejected += cnt;
+                totals.rejected += cnt;
+            } else {
+                bucket.unverified += cnt;
+                totals.unverified += cnt;
+            }
+        }
+
+        const roomOverview = roomsList.map((r) => {
+            const st = statsMap.get(String(r.id)) || { total: 0, validated: 0, unverified: 0, needsUpdate: 0, rejected: 0 };
+            return {
+                id: String(r.id),
+                name: r.name,
+                code: r.code,
+                building: r.building || '-',
+                floor: r.floor || '-',
+                unitId: r.unitId,
+                unitName: r.unit?.name || '-',
+                ...st,
+                progressPercent: st.total > 0 ? Math.round((st.validated / st.total) * 100) : 100
+            };
+        });
+
+        // Include rooms from another unit if assets of this unit happen to point to them
+        const knownRoomIds = new Set(roomOverview.map((r) => r.id));
+        const strayRoomIds = [];
+        for (const key of statsMap.keys()) {
+            if (key !== 'NO_ROOM' && !knownRoomIds.has(key)) {
+                const parsed = parseInt(key, 10);
+                if (!isNaN(parsed)) strayRoomIds.push(parsed);
+            }
+        }
+        if (strayRoomIds.length > 0) {
+            const extraRooms = await prisma.room.findMany({
+                where: { id: { in: strayRoomIds } },
+                include: { unit: { select: { id: true, name: true, code: true } } }
+            });
+            for (const r of extraRooms) {
+                const st = statsMap.get(String(r.id));
+                roomOverview.push({
+                    id: String(r.id),
+                    name: `${r.name} (Unit Lain: ${r.unit?.name || '-'})`,
+                    code: r.code,
+                    building: r.building || '-',
+                    floor: r.floor || '-',
+                    unitId: r.unitId,
+                    unitName: r.unit?.name || '-',
+                    isCrossUnit: true,
+                    ...st,
+                    progressPercent: st.total > 0 ? Math.round((st.validated / st.total) * 100) : 100
+                });
+            }
+        }
+
+        // Virtual room for unassigned assets (roomId = null)
+        const noRoomStats = statsMap.get('NO_ROOM');
+        if (noRoomStats && noRoomStats.total > 0) {
+            roomOverview.unshift({
+                id: 'NO_ROOM',
+                name: 'Tanpa Ruangan (Belum Ditempatkan)',
+                code: 'NO-ROOM',
+                building: '-',
+                floor: '-',
+                unitId: filterUnitId ? parseInt(filterUnitId, 10) : null,
+                unitName: '-',
+                isNoRoom: true,
+                ...noRoomStats,
+                progressPercent: Math.round((noRoomStats.validated / noRoomStats.total) * 100)
+            });
+        }
+
+        // Sort: rooms with pending assets first (descending pending count), then completed rooms with assets, then empty rooms
+        roomOverview.sort((a, b) => {
+            const aPending = a.total - a.validated;
+            const bPending = b.total - b.validated;
+            if ((aPending > 0) !== (bPending > 0)) return aPending > 0 ? -1 : 1;
+            if (a.total > 0 && b.total === 0) return -1;
+            if (a.total === 0 && b.total > 0) return 1;
+            return a.name.localeCompare(b.name, 'id');
+        });
+
+        const roomsWithAssets = roomOverview.filter((r) => r.total > 0);
+        const completedRooms = roomsWithAssets.filter((r) => r.validated === r.total).length;
+
+        res.json({
+            rooms: roomOverview,
+            totals: {
+                ...totals,
+                progressPercent: totals.total > 0 ? Math.round((totals.validated / totals.total) * 100) : 0,
+                totalRoomsWithAssets: roomsWithAssets.length,
+                completedRooms
+            }
+        });
+    } catch (error) {
+        console.error('Get Room Validation Overview Error:', error);
+        res.status(500).json({ error: 'Gagal memuat ringkasan validasi ruangan: ' + error.message });
+    }
+};
+
+exports.getAssetsGroupedByRoom = async (req, res) => {
+    try {
+        const { isGlobalAdmin, allowedUnitIds } = await resolveValidationUnitScope(req);
+        const { roomId, unitId: filterUnitId } = req.query;
+
+        if (!roomId) {
+            return res.status(400).json({ error: 'Parameter roomId wajib dipilih.' });
+        }
+
+        const where = {};
+        if (!isGlobalAdmin) {
+            where.unitId = { in: allowedUnitIds };
+        }
+        if (filterUnitId && String(filterUnitId).trim() !== '') {
+            const parsedUnit = parseInt(filterUnitId, 10);
+            if (!isNaN(parsedUnit) && (isGlobalAdmin || allowedUnitIds.includes(parsedUnit))) {
+                where.unitId = parsedUnit;
+            }
+        }
+
+        let roomInfo = null;
+        if (roomId === 'NO_ROOM') {
+            where.roomId = null;
+            roomInfo = {
+                id: 'NO_ROOM',
+                name: 'Tanpa Ruangan (Belum Ditempatkan)',
+                code: 'NO-ROOM',
+                building: '-',
+                floor: '-'
+            };
+        } else {
+            const parsedRoom = parseInt(roomId, 10);
+            if (isNaN(parsedRoom)) {
+                return res.status(400).json({ error: 'roomId tidak valid.' });
+            }
+            where.roomId = parsedRoom;
+            roomInfo = await prisma.room.findUnique({
+                where: { id: parsedRoom },
+                include: { unit: { select: { id: true, name: true, code: true } } }
+            });
+        }
+
+        const assets = await prisma.asset.findMany({
+            where,
+            select: {
+                id: true,
+                code: true,
+                name: true,
+                brand: true,
+                vendorName: true,
+                condition: true,
+                price: true,
+                purchaseDate: true,
+                picName: true,
+                unitId: true,
+                roomId: true,
+                validationStatus: true,
+                validationNote: true,
+                validatedAt: true,
+                image: true,
+                category: { select: { id: true, name: true, code: true } },
+                unit: { select: { id: true, name: true, code: true } },
+                room: { select: { id: true, name: true, building: true, unitId: true } },
+                pic: { select: { id: true, name: true } },
+                validatedBy: { select: { id: true, name: true, username: true } }
+            },
+            orderBy: [{ name: 'asc' }, { code: 'asc' }]
+        });
+
+        const groupMap = new Map();
+        const summary = {
+            totalAssets: assets.length,
+            totalGroups: 0,
+            validated: 0,
+            unverified: 0,
+            needsUpdate: 0,
+            rejected: 0,
+            allPendingIds: []
+        };
+
+        for (const a of assets) {
+            const cleanName = String(a.name || 'Tanpa Nama').trim().replace(/\s+/g, ' ');
+            const groupKey = cleanName.toLowerCase();
+
+            if (!groupMap.has(groupKey)) {
+                groupMap.set(groupKey, {
+                    groupKey,
+                    name: cleanName,
+                    totalQty: 0,
+                    validatedCount: 0,
+                    unverifiedCount: 0,
+                    needsUpdateCount: 0,
+                    rejectedCount: 0,
+                    totalValue: 0,
+                    categoriesSet: new Set(),
+                    brandsSet: new Set(),
+                    conditions: { BAIK: 0, RUSAK_RINGAN: 0, RUSAK_BERAT: 0, DISPOSED: 0 },
+                    assetIds: [],
+                    pendingIds: [],
+                    items: []
+                });
+            }
+
+            const grp = groupMap.get(groupKey);
+            grp.totalQty += 1;
+            grp.totalValue += Number(a.price) || 0;
+            if (a.category?.name) grp.categoriesSet.add(a.category.name);
+            if (a.brand && String(a.brand).trim()) grp.brandsSet.add(String(a.brand).trim());
+
+            const condKey = a.condition || 'BAIK';
+            grp.conditions[condKey] = (grp.conditions[condKey] || 0) + 1;
+
+            const st = a.validationStatus || 'UNVERIFIED';
+            if (st === 'VALIDATED') {
+                grp.validatedCount += 1;
+                summary.validated += 1;
+            } else if (st === 'NEEDS_UPDATE') {
+                grp.needsUpdateCount += 1;
+                summary.needsUpdate += 1;
+                grp.pendingIds.push(a.id);
+                summary.allPendingIds.push(a.id);
+            } else if (st === 'REJECTED') {
+                grp.rejectedCount += 1;
+                summary.rejected += 1;
+                grp.pendingIds.push(a.id);
+                summary.allPendingIds.push(a.id);
+            } else {
+                grp.unverifiedCount += 1;
+                summary.unverified += 1;
+                grp.pendingIds.push(a.id);
+                summary.allPendingIds.push(a.id);
+            }
+
+            grp.assetIds.push(a.id);
+            grp.items.push(a);
+        }
+
+        const groups = Array.from(groupMap.values()).map((g) => ({
+            groupKey: g.groupKey,
+            name: g.name,
+            totalQty: g.totalQty,
+            validatedCount: g.validatedCount,
+            unverifiedCount: g.unverifiedCount,
+            needsUpdateCount: g.needsUpdateCount,
+            rejectedCount: g.rejectedCount,
+            totalValue: g.totalValue,
+            categories: Array.from(g.categoriesSet),
+            brands: Array.from(g.brandsSet),
+            conditions: g.conditions,
+            assetIds: g.assetIds,
+            pendingIds: g.pendingIds,
+            items: g.items
+        }));
+
+        // Belum selesai valid di atas, lalu urut jumlah terbanyak, lalu abjad
+        groups.sort((a, b) => {
+            const aPending = a.pendingIds.length > 0;
+            const bPending = b.pendingIds.length > 0;
+            if (aPending !== bPending) return aPending ? -1 : 1;
+            if (b.totalQty !== a.totalQty) return b.totalQty - a.totalQty;
+            return a.name.localeCompare(b.name, 'id');
+        });
+
+        summary.totalGroups = groups.length;
+        summary.progressPercent = summary.totalAssets > 0
+            ? Math.round((summary.validated / summary.totalAssets) * 100)
+            : 100;
+
+        res.json({
+            room: roomInfo,
+            summary,
+            groups
+        });
+    } catch (error) {
+        console.error('Get Assets Grouped By Room Error:', error);
+        res.status(500).json({ error: 'Gagal memuat data aset ruangan: ' + error.message });
+    }
+};
+
+exports.quickUpdateAssetsInValidation = async (req, res) => {
+    try {
+        if (req.user?.role === 'USER') {
+            return res.status(403).json({ error: 'Akses ditolak. Akun read-only tidak dapat mengubah aset.' });
+        }
+
+        const { ids, condition, roomId, validationStatus, validationNote } = req.body;
+        if (!Array.isArray(ids) || ids.length === 0) {
+            return res.status(400).json({ error: 'Daftar ID aset tidak boleh kosong.' });
+        }
+
+        const parsedIds = ids.map((id) => parseInt(id, 10)).filter((n) => !isNaN(n));
+        if (parsedIds.length === 0) {
+            return res.status(400).json({ error: 'ID aset tidak valid.' });
+        }
+
+        const { isGlobalAdmin, allowedUnitIds } = await resolveValidationUnitScope(req);
+        const updateData = {};
+
+        if (condition !== undefined && condition !== '') {
+            if (!['BAIK', 'RUSAK_RINGAN', 'RUSAK_BERAT', 'DISPOSED'].includes(condition)) {
+                return res.status(400).json({ error: 'Kondisi aset tidak valid.' });
+            }
+            updateData.condition = condition;
+        }
+
+        if (roomId !== undefined) {
+            if (roomId === null || roomId === '' || roomId === 'NO_ROOM') {
+                updateData.roomId = null;
+            } else {
+                const targetRoom = await prisma.room.findUnique({ where: { id: parseInt(roomId, 10) } });
+                if (!targetRoom) {
+                    return res.status(404).json({ error: 'Ruangan tujuan tidak ditemukan.' });
+                }
+                updateData.roomId = targetRoom.id;
+                if (targetRoom.unitId) {
+                    updateData.unitId = targetRoom.unitId;
+                }
+            }
+        }
+
+        if (validationStatus !== undefined && validationStatus !== '') {
+            if (!['UNVERIFIED', 'VALIDATED', 'NEEDS_UPDATE', 'REJECTED'].includes(validationStatus)) {
+                return res.status(400).json({ error: 'Status validasi tidak valid.' });
+            }
+            updateData.validationStatus = validationStatus;
+            updateData.validatedAt = new Date();
+            updateData.validatedById = req.user.id;
+            if (validationNote !== undefined) {
+                updateData.validationNote = validationNote;
+            }
+        } else if (validationNote !== undefined) {
+            updateData.validationNote = validationNote;
+        }
+
+        if (Object.keys(updateData).length === 0) {
+            return res.status(400).json({ error: 'Tidak ada perubahan yang dikirim.' });
+        }
+
+        const whereClause = { id: { in: parsedIds } };
+        if (!isGlobalAdmin) {
+            whereClause.unitId = { in: allowedUnitIds };
+        }
+
+        const result = await prisma.asset.updateMany({
+            where: whereClause,
+            data: updateData
+        });
+
+        res.json({
+            count: result.count,
+            message: `${result.count} aset berhasil diperbarui.`
+        });
+    } catch (error) {
+        console.error('Quick Update Assets Validation Error:', error);
+        res.status(500).json({ error: 'Gagal memperbarui aset: ' + error.message });
+    }
+};
+
+exports.reconcileGroupValidation = async (req, res) => {
+    try {
+        if (req.user?.role === 'USER') {
+            return res.status(403).json({ error: 'Akses ditolak.' });
+        }
+
+        const { validIds = [], revisionIds = [], validNote = '', revisionNote = '' } = req.body;
+        const parsedValidIds = Array.isArray(validIds) ? validIds.map((id) => parseInt(id, 10)).filter((n) => !isNaN(n)) : [];
+        const parsedRevisionIds = Array.isArray(revisionIds) ? revisionIds.map((id) => parseInt(id, 10)).filter((n) => !isNaN(n)) : [];
+
+        if (parsedValidIds.length === 0 && parsedRevisionIds.length === 0) {
+            return res.status(400).json({ error: 'Minimal harus ada 1 aset untuk divalidasi atau direvisi.' });
+        }
+
+        const { isGlobalAdmin, allowedUnitIds } = await resolveValidationUnitScope(req);
+        const now = new Date();
+
+        const result = await prisma.$transaction(async (tx) => {
+            let validCount = 0;
+            let revisionCount = 0;
+
+            if (parsedValidIds.length > 0) {
+                const whereValid = { id: { in: parsedValidIds } };
+                if (!isGlobalAdmin) whereValid.unitId = { in: allowedUnitIds };
+                const r1 = await tx.asset.updateMany({
+                    where: whereValid,
+                    data: {
+                        validationStatus: 'VALIDATED',
+                        validatedAt: now,
+                        validatedById: req.user.id,
+                        validationNote: validNote || null
+                    }
+                });
+                validCount = r1.count;
+            }
+
+            if (parsedRevisionIds.length > 0) {
+                const whereRev = { id: { in: parsedRevisionIds } };
+                if (!isGlobalAdmin) whereRev.unitId = { in: allowedUnitIds };
+                const r2 = await tx.asset.updateMany({
+                    where: whereRev,
+                    data: {
+                        validationStatus: 'NEEDS_UPDATE',
+                        validatedAt: now,
+                        validatedById: req.user.id,
+                        validationNote: revisionNote || 'Selisih jumlah fisik / perlu revisi'
+                    }
+                });
+                revisionCount = r2.count;
+            }
+
+            return { validCount, revisionCount };
+        });
+
+        res.json({
+            ...result,
+            message: `Tersimpan: ${result.validCount} aset Valid, ${result.revisionCount} aset ditandai Perlu Revisi.`
+        });
+    } catch (error) {
+        console.error('Reconcile Group Validation Error:', error);
+        res.status(500).json({ error: 'Gagal menyimpan rekonsiliasi grup: ' + error.message });
+    }
+};
