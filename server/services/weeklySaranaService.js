@@ -1,0 +1,1989 @@
+const dayjs = require('dayjs');
+const utc = require('dayjs/plugin/utc');
+const timezone = require('dayjs/plugin/timezone');
+const { PrismaClient } = require('@prisma/client');
+const aiService = require('./aiService');
+const { sendMessage } = require('./whatsappService');
+
+dayjs.extend(utc);
+dayjs.extend(timezone);
+
+const prisma = new PrismaClient();
+const WIB_TZ = 'Asia/Jakarta';
+
+let devClockOverride = null;
+
+function isLocalDevClockAllowed() {
+    if (process.env.NODE_ENV === 'production') return false;
+    const dbUrl = (process.env.DATABASE_URL || '').toLowerCase();
+    return (
+        dbUrl.includes('127.0.0.1') ||
+        dbUrl.includes('localhost') ||
+        process.env.ENABLE_DEV_CLOCK === 'true'
+    );
+}
+
+function getNowWIB() {
+    if (isLocalDevClockAllowed() && devClockOverride?.date) {
+        return dayjs.tz(
+            `${devClockOverride.date} ${devClockOverride.time || '09:00'}:00`,
+            WIB_TZ
+        );
+    }
+    return dayjs().tz(WIB_TZ);
+}
+
+function getDevClockStatus() {
+    const allowed = isLocalDevClockAllowed();
+    const now = getNowWIB();
+    const day = now.day();
+    const diffToMonday = day === 0 ? -6 : 1 - day;
+    const monday = now.add(diffToMonday, 'day').startOf('day');
+    const friday = monday.add(4, 'day').endOf('day');
+    return {
+        allowed,
+        active: Boolean(allowed && devClockOverride?.date),
+        date: allowed && devClockOverride?.date ? devClockOverride.date : null,
+        time: allowed && devClockOverride?.date ? devClockOverride.time : null,
+        effectiveDate: now.format('YYYY-MM-DD'),
+        effectiveTime: now.format('HH:mm'),
+        effectiveNowWib: now.format('YYYY-MM-DD HH:mm:ss'),
+        periodStart: monday.format('YYYY-MM-DD'),
+        periodEnd: friday.format('YYYY-MM-DD')
+    };
+}
+
+function setDevClock({ date, time } = {}) {
+    if (!isLocalDevClockAllowed()) {
+        const err = new Error('Pengaturan tanggal simulasi hanya aktif di lingkungan localhost.');
+        err.status = 403;
+        throw err;
+    }
+    if (!date) {
+        devClockOverride = null;
+        return getDevClockStatus();
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date).trim())) {
+        const err = new Error('Format tanggal harus YYYY-MM-DD');
+        err.status = 400;
+        throw err;
+    }
+    const cleanTime = time ? String(time).trim() : '09:00';
+    if (!/^\d{2}:\d{2}$/.test(cleanTime)) {
+        const err = new Error('Format jam harus HH:mm');
+        err.status = 400;
+        throw err;
+    }
+    devClockOverride = {
+        date: String(date).trim(),
+        time: cleanTime
+    };
+    return getDevClockStatus();
+}
+
+const SARPRAS_KEYWORDS = [
+    'sarana dan prasarana',
+    'manajemen aset',
+    'gudang dan logistik',
+    'gudang',
+    'teknisi',
+    'keuangan dan administrasi',
+    'kendaraan',
+    'infrastruktur it',
+    'desainer',
+    'staff it',
+    'sarpras'
+];
+
+function isKabidSarana(user) {
+    if (!user) return false;
+    const role = user.role || '';
+    const pos = (user.position || '').toLowerCase();
+    return (
+        role === 'SUPER_ADMIN' ||
+        role === 'KABID_SARPRAS' ||
+        pos.includes('kepala bidang sarana') ||
+        pos.includes('kabid sarpras')
+    );
+}
+
+function isSarprasTeam(user) {
+    if (!user) return false;
+    if (isKabidSarana(user)) return true;
+    const role = user.role || '';
+    const pos = (user.position || '').toLowerCase();
+    return (
+        ['ADMIN_ASET', 'BIDANG_IT'].includes(role) ||
+        pos.includes('admin aset') ||
+        SARPRAS_KEYWORDS.some((kw) => pos.includes(kw))
+    );
+}
+
+/**
+ * Hitung rentang Senin - Jumat pekan berjalan (Asia/Jakarta).
+ */
+function getWeekRangeWIB(refDate = null) {
+    const base = refDate ? dayjs(refDate).tz(WIB_TZ) : getNowWIB();
+    const day = base.day(); // 0=Min, 1=Sen, ..., 6=Sab
+    const diffToMonday = day === 0 ? -6 : 1 - day;
+    const monday = base.add(diffToMonday, 'day').startOf('day');
+    const friday = monday.add(4, 'day').endOf('day');
+    return {
+        periodStart: monday.format('YYYY-MM-DD'),
+        periodEnd: friday.format('YYYY-MM-DD'),
+        nowWib: base
+    };
+}
+
+function computeProjectProgress(items = []) {
+    if (!Array.isArray(items) || items.length === 0) return 0;
+    const hasWeights = items.some((item) => (Number(item.weightPercent) || 0) > 0);
+    if (hasWeights) {
+        const weightedSum = items.reduce((acc, item) => {
+            const pct = Math.min(100, Math.max(0, Number(item.progressPercent) || 0));
+            const weight = Math.min(100, Math.max(0, Number(item.weightPercent) || 0));
+            return acc + (pct / 100) * weight;
+        }, 0);
+        return Math.round(Math.min(100, Math.max(0, weightedSum)));
+    }
+    const total = items.reduce((acc, s) => acc + Math.min(100, Math.max(0, Number(s.progressPercent) || 0)), 0);
+    return Math.round(total / items.length);
+}
+
+/**
+ * Sinkronkan otomatis setiap input/update dari Proyek Tahunan & Non Proyek
+ * ke Laporan Harian (PersonnelReport) milik user pada tanggal hari ini (atau entryDate)
+ * sehingga staff tidak perlu mengisi dua form terpisah.
+ */
+async function syncActivityToDailyReport({
+    user,
+    sourceKey,
+    pillar = 'IN_PROGRESS', // 'COMPLETED' | 'IN_PROGRESS' | 'OBSTACLE'
+    title,
+    progress = 0,
+    photoUrl = null,
+    targetDateStr = null
+}) {
+    if (!user?.id || !sourceKey || !title) return;
+    try {
+        const userId = parseInt(user.id, 10);
+        const reportDate = targetDateStr
+            ? dayjs.tz(targetDateStr, WIB_TZ)
+            : getNowWIB();
+        const dateStart = reportDate.startOf('day').toDate();
+        const dateEnd = reportDate.endOf('day').toDate();
+
+        const existing = await prisma.personnelReport.findFirst({
+            where: {
+                userId,
+                type: 'DAILY',
+                NOT: { content: 'SETORAN_HAFALAN' },
+                date: { gte: dateStart, lte: dateEnd }
+            },
+            orderBy: { updatedAt: 'desc' }
+        });
+
+        const meta = (existing?.metadata && typeof existing.metadata === 'object') ? { ...existing.metadata } : {};
+        const filterOutKey = (arr) => (Array.isArray(arr) ? arr.filter((it) => it?.sourceKey !== sourceKey) : []);
+
+        let completedItems = filterOutKey(meta.completedItems);
+        let inProgressItems = filterOutKey(meta.inProgressItems);
+        let obstacleItems = filterOutKey(meta.obstacleItems);
+        const tomorrowPlans = Array.isArray(meta.tomorrowPlans) ? meta.tomorrowPlans : [];
+
+        const entry = {
+            title,
+            text: title,
+            progress: Math.min(100, Math.max(0, Number(progress) || 0)),
+            sourceType: 'WEEKLY_SARANA',
+            sourceKey,
+            ...(photoUrl ? { photo: photoUrl, photos: [photoUrl] } : {}),
+            updatedAt: new Date().toISOString()
+        };
+
+        if (pillar === 'COMPLETED') {
+            completedItems = [entry, ...completedItems];
+        } else if (pillar === 'OBSTACLE') {
+            obstacleItems = [entry, ...obstacleItems];
+        } else {
+            inProgressItems = [entry, ...inProgressItems];
+        }
+
+        const lines = [];
+        if (completedItems.length > 0) {
+            lines.push(`SELESAI (${completedItems.length}):\n${completedItems.map((i, idx) => `${idx + 1}. ${i.title || i.text}`).join('\n')}`);
+        }
+        if (inProgressItems.length > 0) {
+            lines.push(`DALAM PROSES (${inProgressItems.length}):\n${inProgressItems.map((i, idx) => `${idx + 1}. ${i.title || i.text}`).join('\n')}`);
+        }
+        if (obstacleItems.length > 0) {
+            lines.push(`KENDALA (${obstacleItems.length}):\n${obstacleItems.map((i, idx) => `${idx + 1}. ${i.title || i.text}`).join('\n')}`);
+        }
+        const summaryContent = lines.join('\n\n') || title;
+
+        const nextMeta = {
+            ...meta,
+            autoSyncedFromWeeklySarana: true,
+            completedItems,
+            inProgressItems,
+            obstacleItems,
+            tomorrowPlans,
+            hasObstacle: obstacleItems.length > 0
+        };
+
+        if (existing) {
+            await prisma.personnelReport.update({
+                where: { id: existing.id },
+                data: {
+                    content: summaryContent,
+                    metadata: nextMeta
+                }
+            });
+        } else {
+            await prisma.personnelReport.create({
+                data: {
+                    userId,
+                    type: 'DAILY',
+                    category: 'UMUM',
+                    content: summaryContent,
+                    metadata: nextMeta,
+                    date: reportDate.toDate()
+                }
+            });
+        }
+    } catch (err) {
+        console.warn('[WeeklySarana] Auto-sync to daily PersonnelReport skipped:', err.message);
+    }
+}
+
+// ==========================================
+// 1. PROYEK TAHUNAN & LANGKAH PEKERJAAN
+// ==========================================
+
+async function listProjects(user) {
+    const projects = await prisma.saranaAnnualProject.findMany({
+        include: {
+            steps: {
+                orderBy: [{ stepOrder: 'asc' }, { id: 'asc' }],
+                include: {
+                    subSteps: {
+                        orderBy: [{ subStepOrder: 'asc' }, { id: 'asc' }],
+                        include: {
+                            logs: {
+                                orderBy: { createdAt: 'desc' },
+                                take: 5
+                            }
+                        }
+                    },
+                    logs: {
+                        orderBy: { createdAt: 'desc' },
+                        take: 5
+                    }
+                }
+            }
+        },
+        orderBy: [{ status: 'asc' }, { id: 'asc' }]
+    });
+
+    const kabid = isKabidSarana(user);
+    const uid = Number(user?.id);
+
+    const mapped = projects.map((p) => {
+        const accumulatedProgress = computeProjectProgress(p.steps);
+        if (kabid) {
+            const mySteps = p.steps.filter((s) =>
+                Number(s.picUserId) === uid ||
+                (Array.isArray(s.subSteps) && s.subSteps.some((sub) => Number(sub.picUserId) === uid))
+            );
+            return {
+                ...p,
+                accumulatedProgress,
+                isAssignedPic: mySteps.length > 0,
+                canManage: true
+            };
+        }
+
+        // Bagi Admin Aset / Staff: hanya muncul proyek, langkah, & sub-langkah di mana user menjadi PIC
+        const filteredSteps = p.steps
+            .map((s) => {
+                const subSteps = Array.isArray(s.subSteps) ? s.subSteps : [];
+                if (subSteps.length > 0) {
+                    const mySubSteps = subSteps.filter((sub) => Number(sub.picUserId) === uid);
+                    if (mySubSteps.length === 0) return null;
+                    return { ...s, subSteps: mySubSteps };
+                }
+                return Number(s.picUserId) === uid ? s : null;
+            })
+            .filter(Boolean);
+
+        return {
+            ...p,
+            steps: filteredSteps,
+            accumulatedProgress,
+            isAssignedPic: filteredSteps.length > 0,
+            canManage: false
+        };
+    });
+
+    return kabid ? mapped : mapped.filter((p) => p.isAssignedPic);
+}
+
+function toYmd(val) {
+    if (!val) return null;
+    if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+        return val.trim();
+    }
+    const d = dayjs(val);
+    return d.isValid() ? d.tz(WIB_TZ).format('YYYY-MM-DD') : null;
+}
+
+function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
+    const projectYmd = toYmd(targetFinishDate);
+    if (!projectYmd) {
+        throw Object.assign(
+            new Error('Target tanggal selesai proyek wajib diisi sebagai batas tanggal langkah.'),
+            { statusCode: 400 }
+        );
+    }
+
+    const validSteps = (Array.isArray(steps) ? steps : []).filter(
+        (s) => s && String(s.title || '').trim()
+    );
+    if (validSteps.length === 0) {
+        throw Object.assign(
+            new Error('Minimal harus ada 1 langkah pekerjaan pada proyek.'),
+            { statusCode: 400 }
+        );
+    }
+
+    let totalStepWeight = 0;
+    for (let idx = 0; idx < validSteps.length; idx++) {
+        const s = validSteps[idx];
+        const stepLabel = String(s.title).trim();
+        const stepWeight = Math.min(100, Math.max(0, parseInt(s.weightPercent || 0, 10) || 0));
+        totalStepWeight += stepWeight;
+
+        const stepYmd = toYmd(s.estimatedFinishDate);
+        if (!stepYmd) {
+            throw Object.assign(
+                new Error(`Tanggal target langkah "${stepLabel}" wajib diisi.`),
+                { statusCode: 400 }
+            );
+        }
+        if (stepYmd > projectYmd) {
+            throw Object.assign(
+                new Error(`Tanggal langkah "${stepLabel}" (${stepYmd}) tidak boleh melebihi target selesai proyek (${projectYmd}).`),
+                { statusCode: 400 }
+            );
+        }
+
+        const validSubs = (Array.isArray(s.subSteps) ? s.subSteps : []).filter(
+            (sub) => sub && String(sub.title || '').trim()
+        );
+        if (validSubs.length > 0) {
+            let totalSubWeight = 0;
+            for (let sIdx = 0; sIdx < validSubs.length; sIdx++) {
+                const sub = validSubs[sIdx];
+                const subLabel = String(sub.title).trim();
+                const subWeight = Math.min(100, Math.max(0, parseInt(sub.weightPercent || 0, 10) || 0));
+                totalSubWeight += subWeight;
+
+                const subYmd = toYmd(sub.estimatedFinishDate);
+                if (!subYmd) {
+                    throw Object.assign(
+                        new Error(`Tanggal target sub-langkah "${subLabel}" pada langkah "${stepLabel}" wajib diisi.`),
+                        { statusCode: 400 }
+                    );
+                }
+                if (subYmd > stepYmd) {
+                    throw Object.assign(
+                        new Error(`Tanggal sub-langkah "${subLabel}" (${subYmd}) tidak boleh melebihi target langkah induk "${stepLabel}" (${stepYmd}).`),
+                        { statusCode: 400 }
+                    );
+                }
+            }
+            if (totalSubWeight !== 100) {
+                throw Object.assign(
+                    new Error(`Total bobot sub-langkah pada langkah "${stepLabel}" harus tepat 100% (saat ini ${totalSubWeight}%).`),
+                    { statusCode: 400 }
+                );
+            }
+        }
+    }
+
+    if (totalStepWeight !== 100) {
+        throw Object.assign(
+            new Error(`Total bobot seluruh langkah proyek harus tepat 100% (saat ini ${totalStepWeight}%).`),
+            { statusCode: 400 }
+        );
+    }
+}
+
+async function createProject(data, user) {
+    const { name, target, targetFinishDate, status = 'ON_PROGRESS', steps = [] } = data;
+    if (!name || !String(name).trim()) {
+        throw Object.assign(new Error('Nama proyek wajib diisi.'), { statusCode: 400 });
+    }
+    if (!target || !String(target).trim()) {
+        throw Object.assign(new Error('Target proyek wajib diisi.'), { statusCode: 400 });
+    }
+    validateProjectHierarchy({ targetFinishDate, steps });
+
+    const created = await prisma.saranaAnnualProject.create({
+        data: {
+            name: String(name).trim(),
+            target: String(target).trim(),
+            targetFinishDate: targetFinishDate ? new Date(targetFinishDate) : null,
+            status,
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null,
+            steps: {
+                create: (Array.isArray(steps) ? steps : [])
+                    .filter((s) => s && String(s.title || '').trim())
+                    .map((s, idx) => {
+                        const validSubSteps = (Array.isArray(s.subSteps) ? s.subSteps : [])
+                            .filter((sub) => sub && String(sub.title || '').trim());
+                        const hasSubSteps = validSubSteps.length > 0;
+                        const subStepsCreate = validSubSteps.map((sub, sIdx) => {
+                            const pct = Math.min(100, Math.max(0, parseInt(sub.progressPercent || 0, 10) || 0));
+                            return {
+                                subStepOrder: sIdx + 1,
+                                title: String(sub.title).trim(),
+                                picUserId: sub.picUserId ? parseInt(sub.picUserId, 10) : null,
+                                picName: sub.picName ? String(sub.picName).trim() : null,
+                                estimatedFinishDate: sub.estimatedFinishDate ? new Date(sub.estimatedFinishDate) : null,
+                                weightPercent: Math.min(100, Math.max(0, parseInt(sub.weightPercent || 0, 10) || 0)),
+                                progressPercent: pct,
+                                lastActivityNote: sub.lastActivityNote || null,
+                                status: sub.status || (pct >= 100 ? 'SELESAI' : pct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI')
+                            };
+                        });
+                        const stepPct = hasSubSteps
+                            ? computeProjectProgress(subStepsCreate)
+                            : Math.min(100, Math.max(0, parseInt(s.progressPercent || 0, 10) || 0));
+
+                        return {
+                            stepOrder: idx + 1,
+                            title: String(s.title).trim(),
+                            // Jika ada sub langkah, PIC staff hanya untuk sub langkah saja
+                            picUserId: hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null),
+                            picName: hasSubSteps ? null : (s.picName ? String(s.picName).trim() : null),
+                            estimatedFinishDate: s.estimatedFinishDate ? new Date(s.estimatedFinishDate) : null,
+                            weightPercent: Math.min(100, Math.max(0, parseInt(s.weightPercent || 0, 10) || 0)),
+                            progressPercent: stepPct,
+                            lastActivityNote: s.lastActivityNote || null,
+                            status: s.status || (stepPct >= 100 ? 'SELESAI' : stepPct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'),
+                            ...(hasSubSteps ? { subSteps: { create: subStepsCreate } } : {})
+                        };
+                    })
+            }
+        },
+        include: {
+            steps: {
+                orderBy: [{ stepOrder: 'asc' }, { id: 'asc' }],
+                include: { subSteps: { orderBy: [{ subStepOrder: 'asc' }, { id: 'asc' }] } }
+            }
+        }
+    });
+
+    return {
+        ...created,
+        accumulatedProgress: computeProjectProgress(created.steps)
+    };
+}
+
+async function updateProject(projectId, data) {
+    const id = parseInt(projectId, 10);
+    const existing = await prisma.saranaAnnualProject.findUnique({
+        where: { id },
+        include: { steps: { include: { subSteps: true } } }
+    });
+    if (!existing) {
+        throw Object.assign(new Error('Proyek tahunan tidak ditemukan.'), { statusCode: 404 });
+    }
+
+    const { name, target, targetFinishDate, status, steps } = data;
+    const effectiveProjectDate = targetFinishDate !== undefined ? targetFinishDate : existing.targetFinishDate;
+    const effectiveSteps = Array.isArray(steps) ? steps : existing.steps;
+    if (Array.isArray(steps) || targetFinishDate !== undefined) {
+        validateProjectHierarchy({
+            targetFinishDate: effectiveProjectDate,
+            steps: effectiveSteps
+        });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+        await tx.saranaAnnualProject.update({
+            where: { id },
+            data: {
+                ...(name !== undefined ? { name: String(name).trim() } : {}),
+                ...(target !== undefined ? { target: String(target).trim() } : {}),
+                ...(targetFinishDate !== undefined
+                    ? { targetFinishDate: targetFinishDate ? new Date(targetFinishDate) : null }
+                    : {}),
+                ...(status !== undefined ? { status } : {})
+            }
+        });
+
+        if (Array.isArray(steps)) {
+            const incomingIds = steps.filter((s) => s.id).map((s) => parseInt(s.id, 10));
+            // Delete steps removed by Kabid
+            await tx.saranaProjectStep.deleteMany({
+                where: {
+                    projectId: id,
+                    ...(incomingIds.length > 0 ? { id: { notIn: incomingIds } } : {})
+                }
+            });
+
+            for (let idx = 0; idx < steps.length; idx++) {
+                const s = steps[idx];
+                if (!s || !String(s.title || '').trim()) continue;
+                const validSubSteps = (Array.isArray(s.subSteps) ? s.subSteps : [])
+                    .filter((sub) => sub && String(sub.title || '').trim());
+                const hasSubSteps = validSubSteps.length > 0;
+
+                const payload = {
+                    stepOrder: idx + 1,
+                    title: String(s.title).trim(),
+                    picUserId: hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null),
+                    picName: hasSubSteps ? null : (s.picName ? String(s.picName).trim() : null),
+                    estimatedFinishDate: s.estimatedFinishDate ? new Date(s.estimatedFinishDate) : null,
+                    ...(s.weightPercent !== undefined
+                        ? { weightPercent: Math.min(100, Math.max(0, parseInt(s.weightPercent, 10) || 0)) }
+                        : {}),
+                    ...(s.progressPercent !== undefined && !hasSubSteps
+                        ? { progressPercent: Math.min(100, Math.max(0, parseInt(s.progressPercent, 10) || 0)) }
+                        : {}),
+                    ...(s.status !== undefined && !hasSubSteps ? { status: s.status } : {})
+                };
+
+                let targetStepId = s.id ? parseInt(s.id, 10) : null;
+                if (targetStepId) {
+                    await tx.saranaProjectStep.update({
+                        where: { id: targetStepId },
+                        data: payload
+                    });
+                } else {
+                    const createdStep = await tx.saranaProjectStep.create({
+                        data: {
+                            projectId: id,
+                            ...payload
+                        }
+                    });
+                    targetStepId = createdStep.id;
+                }
+
+                // Sync sub-steps for this step
+                const incomingSubIds = validSubSteps.filter((sub) => sub.id).map((sub) => parseInt(sub.id, 10));
+                await tx.saranaProjectSubStep.deleteMany({
+                    where: {
+                        stepId: targetStepId,
+                        ...(incomingSubIds.length > 0 ? { id: { notIn: incomingSubIds } } : {})
+                    }
+                });
+
+                for (let sIdx = 0; sIdx < validSubSteps.length; sIdx++) {
+                    const sub = validSubSteps[sIdx];
+                    const subPayload = {
+                        subStepOrder: sIdx + 1,
+                        title: String(sub.title).trim(),
+                        picUserId: sub.picUserId ? parseInt(sub.picUserId, 10) : null,
+                        picName: sub.picName ? String(sub.picName).trim() : null,
+                        estimatedFinishDate: sub.estimatedFinishDate ? new Date(sub.estimatedFinishDate) : null,
+                        ...(sub.weightPercent !== undefined
+                            ? { weightPercent: Math.min(100, Math.max(0, parseInt(sub.weightPercent, 10) || 0)) }
+                            : {}),
+                        ...(sub.progressPercent !== undefined
+                            ? { progressPercent: Math.min(100, Math.max(0, parseInt(sub.progressPercent, 10) || 0)) }
+                            : {}),
+                        ...(sub.status !== undefined ? { status: sub.status } : {})
+                    };
+
+                    if (sub.id) {
+                        await tx.saranaProjectSubStep.update({
+                            where: { id: parseInt(sub.id, 10) },
+                            data: subPayload
+                        });
+                    } else {
+                        await tx.saranaProjectSubStep.create({
+                            data: {
+                                stepId: targetStepId,
+                                ...subPayload
+                            }
+                        });
+                    }
+                }
+
+                // Recalculate parent step % if subSteps exist
+                if (hasSubSteps) {
+                    const currentSubs = await tx.saranaProjectSubStep.findMany({ where: { stepId: targetStepId } });
+                    const stepAvg = computeProjectProgress(currentSubs);
+                    await tx.saranaProjectStep.update({
+                        where: { id: targetStepId },
+                        data: {
+                            progressPercent: stepAvg,
+                            status: stepAvg >= 100 ? 'SELESAI' : stepAvg > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'
+                        }
+                    });
+                }
+            }
+        }
+
+        return tx.saranaAnnualProject.findUnique({
+            where: { id },
+            include: {
+                steps: {
+                    orderBy: [{ stepOrder: 'asc' }, { id: 'asc' }],
+                    include: {
+                        subSteps: {
+                            orderBy: [{ subStepOrder: 'asc' }, { id: 'asc' }],
+                            include: { logs: { orderBy: { createdAt: 'desc' }, take: 5 } }
+                        },
+                        logs: { orderBy: { createdAt: 'desc' }, take: 5 }
+                    }
+                }
+            }
+        });
+    });
+
+    return {
+        ...updated,
+        accumulatedProgress: computeProjectProgress(updated.steps)
+    };
+}
+
+async function deleteProject(projectId) {
+    const id = parseInt(projectId, 10);
+    await prisma.saranaAnnualProject.delete({ where: { id } });
+    return { deleted: true };
+}
+
+async function updateStepProgress(stepId, data, user) {
+    const id = parseInt(stepId, 10);
+    const step = await prisma.saranaProjectStep.findUnique({
+        where: { id },
+        include: { project: true, subSteps: true }
+    });
+    if (!step) {
+        throw Object.assign(new Error('Langkah proyek tidak ditemukan.'), { statusCode: 404 });
+    }
+    if (Array.isArray(step.subSteps) && step.subSteps.length > 0) {
+        throw Object.assign(new Error('Langkah ini memiliki sub-langkah. Update progress dilakukan melalui masing-masing sub-langkah.'), { statusCode: 400 });
+    }
+
+    const kabid = isKabidSarana(user);
+    const isPic = Number(step.picUserId) === Number(user?.id);
+    if (!kabid && !isPic) {
+        throw Object.assign(new Error('Hanya PIC yang ditunjuk atau Kepala Bidang yang dapat mengupdate progress langkah ini.'), { statusCode: 403 });
+    }
+
+    const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? step.progressPercent, 10) || 0));
+    const activityNote = data.activityNote !== undefined ? String(data.activityNote || '').trim() : step.lastActivityNote;
+    const status = data.status || (progressPercent >= 100 ? 'SELESAI' : progressPercent > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI');
+    const week = getWeekRangeWIB();
+    const periodStart = data.periodStart || week.periodStart;
+    const periodEnd = data.periodEnd || week.periodEnd;
+
+    const updatedStep = await prisma.$transaction(async (tx) => {
+        const up = await tx.saranaProjectStep.update({
+            where: { id },
+            data: {
+                progressPercent,
+                lastActivityNote: activityNote,
+                status
+            }
+        });
+
+        await tx.saranaProjectStepLog.create({
+            data: {
+                stepId: id,
+                userId: user?.id || null,
+                userName: user?.name || user?.username || null,
+                periodStart,
+                periodEnd,
+                progressPercent,
+                activityNote,
+                status
+            }
+        });
+
+        // Auto-sync parent project status if all steps are 100%
+        const siblingSteps = await tx.saranaProjectStep.findMany({ where: { projectId: step.projectId } });
+        const acc = computeProjectProgress(siblingSteps);
+        if (siblingSteps.length > 0 && acc >= 100 && step.project?.status !== 'SELESAI') {
+            await tx.saranaAnnualProject.update({
+                where: { id: step.projectId },
+                data: { status: 'SELESAI' }
+            });
+        } else if (acc < 100 && step.project?.status === 'SELESAI') {
+            await tx.saranaAnnualProject.update({
+                where: { id: step.projectId },
+                data: { status: 'ON_PROGRESS' }
+            });
+        }
+
+        return up;
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `STEP:${id}`,
+        pillar: progressPercent >= 100 || status === 'SELESAI' ? 'COMPLETED' : 'IN_PROGRESS',
+        title: `[Proyek: ${step.project?.name || '-'}] ${step.title} (${progressPercent}%)${activityNote ? ` — ${activityNote}` : ''}`,
+        progress: progressPercent
+    });
+
+    return updatedStep;
+}
+
+async function updateSubStepProgress(subStepId, data, user) {
+    const id = parseInt(subStepId, 10);
+    const subStep = await prisma.saranaProjectSubStep.findUnique({
+        where: { id },
+        include: { step: { include: { project: true } } }
+    });
+    if (!subStep) {
+        throw Object.assign(new Error('Sub-langkah proyek tidak ditemukan.'), { statusCode: 404 });
+    }
+
+    const kabid = isKabidSarana(user);
+    const isPic = Number(subStep.picUserId) === Number(user?.id);
+    if (!kabid && !isPic) {
+        throw Object.assign(new Error('Hanya PIC sub-langkah yang ditunjuk atau Kepala Bidang yang dapat mengupdate progress ini.'), { statusCode: 403 });
+    }
+
+    const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? subStep.progressPercent, 10) || 0));
+    const activityNote = data.activityNote !== undefined ? String(data.activityNote || '').trim() : subStep.lastActivityNote;
+    const status = data.status || (progressPercent >= 100 ? 'SELESAI' : progressPercent > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI');
+    const week = getWeekRangeWIB();
+    const periodStart = data.periodStart || week.periodStart;
+    const periodEnd = data.periodEnd || week.periodEnd;
+
+    const updatedSubStep = await prisma.$transaction(async (tx) => {
+        const up = await tx.saranaProjectSubStep.update({
+            where: { id },
+            data: {
+                progressPercent,
+                lastActivityNote: activityNote,
+                status
+            }
+        });
+
+        await tx.saranaProjectStepLog.create({
+            data: {
+                stepId: subStep.stepId,
+                subStepId: id,
+                userId: user?.id || null,
+                userName: user?.name || user?.username || null,
+                periodStart,
+                periodEnd,
+                progressPercent,
+                activityNote,
+                status
+            }
+        });
+
+        // Recalculate parent step progress from all sub-steps
+        const siblingSubSteps = await tx.saranaProjectSubStep.findMany({ where: { stepId: subStep.stepId } });
+        const stepAvg = computeProjectProgress(siblingSubSteps);
+        await tx.saranaProjectStep.update({
+            where: { id: subStep.stepId },
+            data: {
+                progressPercent: stepAvg,
+                status: stepAvg >= 100 ? 'SELESAI' : stepAvg > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI',
+                ...(activityNote ? { lastActivityNote: `${subStep.title}: ${activityNote}` } : {})
+            }
+        });
+
+        // Recalculate parent project status
+        const projectId = subStep.step?.projectId;
+        if (projectId) {
+            const allSteps = await tx.saranaProjectStep.findMany({ where: { projectId } });
+            const acc = computeProjectProgress(allSteps);
+            await tx.saranaAnnualProject.update({
+                where: { id: projectId },
+                data: { status: allSteps.length > 0 && acc >= 100 ? 'SELESAI' : 'ON_PROGRESS' }
+            });
+        }
+
+        return up;
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `SUBSTEP:${id}`,
+        pillar: progressPercent >= 100 || status === 'SELESAI' ? 'COMPLETED' : 'IN_PROGRESS',
+        title: `[Proyek: ${subStep.step?.project?.name || '-'}] ${subStep.step?.title || ''} › ${subStep.title} (${progressPercent}%)${activityNote ? ` — ${activityNote}` : ''}`,
+        progress: progressPercent
+    });
+
+    return updatedSubStep;
+}
+
+// ==========================================
+// 2. NON PROYEK: RUTIN & INSIDENTIL
+// ==========================================
+
+function getCurrentPeriodBoundsWIB(refDate = null) {
+    const now = refDate ? dayjs(refDate).tz(WIB_TZ) : getNowWIB();
+    const monthStart = now.startOf('month').format('YYYY-MM-DD');
+    const monthEnd = now.endOf('month').format('YYYY-MM-DD');
+    const qMonth = Math.floor(now.month() / 3) * 3;
+    const quarterStart = now.month(qMonth).startOf('month').format('YYYY-MM-DD');
+    const quarterEnd = now.month(qMonth + 2).endOf('month').format('YYYY-MM-DD');
+    const yearStart = now.startOf('year').format('YYYY-MM-DD');
+    const yearEnd = now.endOf('year').format('YYYY-MM-DD');
+    return { monthStart, monthEnd, quarterStart, quarterEnd, yearStart, yearEnd, todayWib: now.format('YYYY-MM-DD') };
+}
+
+async function listRoutineTemplates(user) {
+    const kabid = isKabidSarana(user);
+    const templates = await prisma.saranaRoutineTemplate.findMany({
+        where: kabid
+            ? {}
+            : {
+                OR: [
+                    { approvalStatus: 'APPROVED' },
+                    ...(user?.id ? [{ createdById: user.id }] : [])
+                ]
+            },
+        orderBy: [{ approvalStatus: 'asc' }, { frequency: 'asc' }, { id: 'desc' }]
+    });
+
+    const bounds = getCurrentPeriodBoundsWIB();
+    const yearActivities = await prisma.saranaRoutineActivity.findMany({
+        where: {
+            templateId: { not: null },
+            periodStart: { lte: bounds.yearEnd },
+            periodEnd: { gte: bounds.yearStart }
+        },
+        select: { templateId: true, status: true, periodStart: true, periodEnd: true, metricValue: true }
+    });
+
+    return templates.map((t) => {
+        let periodStatus = null;
+        if (t.frequency === 'BULANAN') {
+            const matched = yearActivities.filter((a) => a.templateId === t.id && a.periodStart <= bounds.monthEnd && a.periodEnd >= bounds.monthStart);
+            periodStatus = matched.some((a) => a.status === 'SELESAI') ? 'SELESAI' : matched.length > 0 ? 'ON_PROGRESS' : 'BELUM';
+        } else if (t.frequency === 'TRIWULAN') {
+            const matched = yearActivities.filter((a) => a.templateId === t.id && a.periodStart <= bounds.quarterEnd && a.periodEnd >= bounds.quarterStart);
+            periodStatus = matched.some((a) => a.status === 'SELESAI') ? 'SELESAI' : matched.length > 0 ? 'ON_PROGRESS' : 'BELUM';
+        } else if (t.frequency === 'TAHUNAN') {
+            const matched = yearActivities.filter((a) => a.templateId === t.id);
+            periodStatus = matched.some((a) => a.status === 'SELESAI') ? 'SELESAI' : matched.length > 0 ? 'ON_PROGRESS' : 'BELUM';
+        }
+        return { ...t, periodStatus };
+    });
+}
+
+function parseNumericMetric(val) {
+    if (val === null || val === undefined) return NaN;
+    const cleaned = String(val).replace(/[^\d.,-]/g, '').replace(',', '.');
+    return cleaned ? parseFloat(cleaned) : NaN;
+}
+
+function resolveRoutineStatus(metricType, metricValue, metricTarget, explicitStatus, frequency = 'MINGGUAN') {
+    if (frequency === 'SESUAI_KEBUTUHAN') {
+        if (explicitStatus === 'BELUM' || explicitStatus === 'ON_PROGRESS') return explicitStatus;
+        return 'SELESAI';
+    }
+    const type = metricType || 'JUMLAH';
+    const valNum = parseNumericMetric(metricValue);
+    const targetNum = parseNumericMetric(metricTarget);
+
+    if (type === 'PERSENTASE') {
+        const effectiveTarget = !Number.isNaN(targetNum) && targetNum > 0 ? targetNum : 100;
+        if (!Number.isNaN(valNum)) {
+            if (valNum >= effectiveTarget) return 'SELESAI';
+            if (valNum > 0) return 'ON_PROGRESS';
+        }
+        return explicitStatus === 'SELESAI' ? 'ON_PROGRESS' : (explicitStatus || 'ON_PROGRESS');
+    }
+
+    if (type === 'JUMLAH') {
+        if (!Number.isNaN(targetNum) && targetNum > 0 && !Number.isNaN(valNum)) {
+            if (valNum >= targetNum) return 'SELESAI';
+            if (valNum > 0) return 'ON_PROGRESS';
+        }
+        return explicitStatus || 'ON_PROGRESS';
+    }
+
+    if (type === 'SUDAH_BELUM') {
+        if (/^(sudah|selesai|ya|done|ok)$/i.test(String(metricValue || '').trim())) {
+            return 'SELESAI';
+        }
+        return explicitStatus || 'ON_PROGRESS';
+    }
+
+    return explicitStatus || 'ON_PROGRESS';
+}
+
+async function createRoutineTemplate(data, user) {
+    if (!data.title || !String(data.title).trim()) {
+        throw Object.assign(new Error('Nama kegiatan template wajib diisi.'), { statusCode: 400 });
+    }
+    const metricType = data.metricType || 'JUMLAH';
+    const frequency = data.frequency || 'MINGGUAN';
+    let metricTarget = data.metricTarget ? String(data.metricTarget).trim() : '';
+    if (!metricTarget) {
+        if (frequency === 'SESUAI_KEBUTUHAN') metricTarget = 'Sesuai Permintaan';
+        else if (metricType === 'PERSENTASE') metricTarget = '100%';
+        else if (metricType === 'SUDAH_BELUM') metricTarget = 'Sudah';
+        else {
+            throw Object.assign(new Error('Target ukuran template wajib diisi (mis. 100% atau 20 Warid).'), { statusCode: 400 });
+        }
+    }
+    const kabid = isKabidSarana(user);
+    return prisma.saranaRoutineTemplate.create({
+        data: {
+            title: String(data.title).trim(),
+            targetDescription: String(data.targetDescription || '-').trim(),
+            frequency: data.frequency || 'MINGGUAN',
+            metricType,
+            metricTarget,
+            approvalStatus: kabid ? 'APPROVED' : 'PENDING_ACC',
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null,
+            ...(kabid ? {
+                approvedById: user?.id || null,
+                approvedByName: user?.name || user?.username || null,
+                approvedAt: new Date()
+            } : {})
+        }
+    });
+}
+
+async function updateRoutineTemplate(id, data, user) {
+    const tplId = parseInt(id, 10);
+    const existing = await prisma.saranaRoutineTemplate.findUnique({ where: { id: tplId } });
+    if (!existing) throw Object.assign(new Error('Template tidak ditemukan.'), { statusCode: 404 });
+    const kabid = isKabidSarana(user);
+    if (!kabid && (Number(existing.createdById) !== Number(user?.id) || existing.approvalStatus === 'APPROVED')) {
+        throw Object.assign(new Error('Template yang sudah di-ACC hanya dapat diubah oleh Kepala Bidang Sarana.'), { statusCode: 403 });
+    }
+
+    return prisma.saranaRoutineTemplate.update({
+        where: { id: tplId },
+        data: {
+            ...(data.title !== undefined ? { title: String(data.title).trim() } : {}),
+            ...(data.targetDescription !== undefined ? { targetDescription: String(data.targetDescription).trim() } : {}),
+            ...(data.frequency !== undefined ? { frequency: data.frequency } : {}),
+            ...(data.metricType !== undefined ? { metricType: data.metricType } : {}),
+            ...(data.metricTarget !== undefined ? { metricTarget: String(data.metricTarget || '').trim() } : {}),
+            ...(!kabid && existing.approvalStatus === 'REJECTED' ? { approvalStatus: 'PENDING_ACC', rejectionNote: null } : {})
+        }
+    });
+}
+
+async function reviewRoutineTemplate(id, data, user) {
+    if (!isKabidSarana(user)) {
+        throw Object.assign(new Error('Hanya Kepala Bidang Sarana yang dapat melakukan ACC atau menolak template.'), { statusCode: 403 });
+    }
+    const tplId = parseInt(id, 10);
+    const existing = await prisma.saranaRoutineTemplate.findUnique({ where: { id: tplId } });
+    if (!existing) throw Object.assign(new Error('Template tidak ditemukan.'), { statusCode: 404 });
+
+    const decision = data.approvalStatus === 'REJECTED' ? 'REJECTED' : 'APPROVED';
+    return prisma.saranaRoutineTemplate.update({
+        where: { id: tplId },
+        data: {
+            ...(data.title !== undefined ? { title: String(data.title).trim() } : {}),
+            ...(data.targetDescription !== undefined ? { targetDescription: String(data.targetDescription).trim() } : {}),
+            ...(data.frequency !== undefined ? { frequency: data.frequency } : {}),
+            ...(data.metricType !== undefined ? { metricType: data.metricType } : {}),
+            ...(data.metricTarget !== undefined ? { metricTarget: String(data.metricTarget || '').trim() } : {}),
+            approvalStatus: decision,
+            rejectionNote: decision === 'REJECTED' ? String(data.rejectionNote || 'Ditolak oleh Kepala Bidang').trim() : null,
+            approvedById: user?.id || null,
+            approvedByName: user?.name || user?.username || null,
+            approvedAt: new Date()
+        }
+    });
+}
+
+async function deleteRoutineTemplate(id, user) {
+    const tplId = parseInt(id, 10);
+    const existing = await prisma.saranaRoutineTemplate.findUnique({ where: { id: tplId } });
+    if (!existing) throw Object.assign(new Error('Template tidak ditemukan.'), { statusCode: 404 });
+    const kabid = isKabidSarana(user);
+    if (!kabid && (Number(existing.createdById) !== Number(user?.id) || existing.approvalStatus === 'APPROVED')) {
+        throw Object.assign(new Error('Template yang sudah di-ACC hanya dapat dihapus oleh Kepala Bidang Sarana.'), { statusCode: 403 });
+    }
+    await prisma.saranaRoutineTemplate.delete({ where: { id: tplId } });
+    return { deleted: true };
+}
+
+async function listNonProjectActivities({ periodStart, periodEnd, user }) {
+    const range = getWeekRangeWIB();
+    const pStart = periodStart || range.periodStart;
+    const pEnd = periodEnd || range.periodEnd;
+    const kabid = isKabidSarana(user);
+
+    const where = {
+        periodStart: { lte: pEnd },
+        periodEnd: { gte: pStart }
+    };
+    const routineWhere = {
+        OR: [
+            where,
+            { status: { not: 'SELESAI' }, periodStart: { lte: pEnd } }
+        ]
+    };
+    const todayYmd = range.nowWib.format('YYYY-MM-DD');
+
+    const [rawRoutines, incidentals, obstacles, routineTemplates, nextWeekPlans] = await Promise.all([
+        prisma.saranaRoutineActivity.findMany({
+            where: routineWhere,
+            include: { template: { select: { id: true, title: true, metricTarget: true, approvalStatus: true } } },
+            orderBy: [{ createdAt: 'desc' }]
+        }),
+        prisma.saranaIncidentalActivity.findMany({
+            where,
+            orderBy: [{ createdAt: 'desc' }]
+        }),
+        prisma.saranaWeeklyObstacle.findMany({
+            where,
+            orderBy: [{ createdAt: 'desc' }]
+        }),
+        listRoutineTemplates(user),
+        prisma.saranaNextWeekPlan.findMany({
+            where,
+            orderBy: [{ createdAt: 'desc' }]
+        })
+    ]);
+
+    const routines = rawRoutines.map((r) => ({
+        ...r,
+        isCarryOver: r.status !== 'SELESAI' && (
+            r.periodEnd < pStart ||
+            (r.entryDate && r.entryDate < todayYmd)
+        )
+    }));
+
+    return {
+        periodStart: pStart,
+        periodEnd: pEnd,
+        canViewAll: kabid,
+        routines,
+        incidentals,
+        obstacles,
+        routineTemplates,
+        nextWeekPlans
+    };
+}
+
+async function createNextWeekPlan(data, user) {
+    const range = getWeekRangeWIB();
+    if (range.nowWib.day() !== 5) {
+        throw Object.assign(new Error('Penyusunan Rencana Kerja Pekan Depan hanya dibuka pada hari Jumat.'), { statusCode: 400 });
+    }
+    if (!data.activityName || !String(data.activityName).trim()) {
+        throw Object.assign(new Error('Nama kegiatan rencana pekan depan wajib diisi.'), { statusCode: 400 });
+    }
+    if (!data.target || !String(data.target).trim()) {
+        throw Object.assign(new Error('Target rencana pekan depan wajib diisi.'), { statusCode: 400 });
+    }
+    return prisma.saranaNextWeekPlan.create({
+        data: {
+            category: data.category === 'Proyek' ? 'Proyek' : 'Non Proyek',
+            activityName: String(data.activityName).trim(),
+            target: String(data.target).trim(),
+            estimatedFinish: data.estimatedFinish ? String(data.estimatedFinish).trim() : 'Pekan depan',
+            periodStart: data.periodStart || range.periodStart,
+            periodEnd: data.periodEnd || range.periodEnd,
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null
+        }
+    });
+}
+
+async function updateNextWeekPlan(id, data, user) {
+    const itemId = parseInt(id, 10);
+    const existing = await prisma.saranaNextWeekPlan.findUnique({ where: { id: itemId } });
+    if (!existing) throw Object.assign(new Error('Rencana pekan depan tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat mengubah rencana yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    return prisma.saranaNextWeekPlan.update({
+        where: { id: itemId },
+        data: {
+            ...(data.category !== undefined ? { category: data.category === 'Proyek' ? 'Proyek' : 'Non Proyek' } : {}),
+            ...(data.activityName !== undefined ? { activityName: String(data.activityName).trim() } : {}),
+            ...(data.target !== undefined ? { target: String(data.target).trim() } : {}),
+            ...(data.estimatedFinish !== undefined ? { estimatedFinish: String(data.estimatedFinish || '').trim() || 'Pekan depan' } : {})
+        }
+    });
+}
+
+async function deleteNextWeekPlan(id, user) {
+    const itemId = parseInt(id, 10);
+    const existing = await prisma.saranaNextWeekPlan.findUnique({ where: { id: itemId } });
+    if (!existing) throw Object.assign(new Error('Rencana pekan depan tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat menghapus rencana yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    await prisma.saranaNextWeekPlan.delete({ where: { id: itemId } });
+    return { deleted: true };
+}
+
+async function createRoutineActivity(data, user) {
+    const range = getWeekRangeWIB();
+    if (!data.title || !String(data.title).trim()) {
+        throw Object.assign(new Error('Nama kegiatan rutin wajib diisi.'), { statusCode: 400 });
+    }
+    let templateId = data.templateId ? parseInt(data.templateId, 10) : null;
+    let templateRecord = null;
+    if (templateId) {
+        templateRecord = await prisma.saranaRoutineTemplate.findUnique({ where: { id: templateId } });
+        if (!templateRecord || templateRecord.approvalStatus !== 'APPROVED') {
+            throw Object.assign(new Error('Template belum disetujui (ACC) oleh Kepala Bidang Sarana.'), { statusCode: 400 });
+        }
+    }
+    const frequency = data.frequency || templateRecord?.frequency || 'MINGGUAN';
+    const metricType = data.metricType || templateRecord?.metricType || 'JUMLAH';
+    const metricValue = data.metricValue ? String(data.metricValue).trim() : '';
+    let metricTarget = data.metricTarget ? String(data.metricTarget).trim() : (templateRecord?.metricTarget || '');
+    if (!metricTarget && frequency === 'SESUAI_KEBUTUHAN') metricTarget = 'Sesuai Permintaan';
+    else if (!metricTarget && metricType === 'PERSENTASE') metricTarget = '100%';
+    const defaultStatus = frequency === 'SESUAI_KEBUTUHAN' ? 'SELESAI' : 'ON_PROGRESS';
+    const resolvedStatus = resolveRoutineStatus(metricType, metricValue, metricTarget, data.status || defaultStatus, frequency);
+    const entryDate = data.entryDate || range.nowWib.format('YYYY-MM-DD');
+
+    const created = await prisma.saranaRoutineActivity.create({
+        data: {
+            templateId,
+            title: String(data.title).trim(),
+            targetDescription: String(data.targetDescription || '-').trim(),
+            frequency,
+            metricType,
+            metricValue,
+            metricTarget,
+            status: resolvedStatus,
+            notes: data.notes ? String(data.notes).trim() : null,
+            photoUrl: data.photoUrl || null,
+            entryDate,
+            periodStart: data.periodStart || range.periodStart,
+            periodEnd: data.periodEnd || range.periodEnd,
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null
+        }
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `ROUTINE:${created.id}`,
+        pillar: created.status === 'SELESAI' ? 'COMPLETED' : 'IN_PROGRESS',
+        title: `[Rutin - ${created.frequency}] ${created.title}${created.metricValue ? ` (${created.metricValue}${created.metricTarget ? ` / ${created.metricTarget}` : ''})` : ''}${created.notes ? ` — Catatan: ${created.notes}` : ''}`,
+        progress: created.status === 'SELESAI' ? 100 : 50,
+        photoUrl: created.photoUrl,
+        targetDateStr: created.entryDate || null
+    });
+
+    return created;
+}
+
+async function updateRoutineActivity(id, data, user) {
+    const itemId = parseInt(id, 10);
+    const existing = await prisma.saranaRoutineActivity.findUnique({ where: { id: itemId } });
+    if (!existing) throw Object.assign(new Error('Kegiatan rutin tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat mengubah kegiatan yang Anda input sendiri.'), { statusCode: 403 });
+    }
+
+    const nextMetricType = data.metricType !== undefined ? data.metricType : existing.metricType;
+    const nextMetricValue = data.metricValue !== undefined ? String(data.metricValue || '').trim() : existing.metricValue;
+    let nextMetricTarget = data.metricTarget !== undefined ? String(data.metricTarget || '').trim() : existing.metricTarget;
+    if (!nextMetricTarget && nextMetricType === 'PERSENTASE') nextMetricTarget = '100%';
+    const nextFrequency = data.frequency !== undefined ? data.frequency : existing.frequency;
+    const nextStatus = resolveRoutineStatus(
+        nextMetricType,
+        nextMetricValue,
+        nextMetricTarget,
+        data.status !== undefined ? data.status : existing.status,
+        nextFrequency
+    );
+    const todayYmd = getNowWIB().format('YYYY-MM-DD');
+    const nextEntryDate = data.entryDate !== undefined ? data.entryDate : todayYmd;
+
+    const updated = await prisma.saranaRoutineActivity.update({
+        where: { id: itemId },
+        data: {
+            ...(data.title !== undefined ? { title: String(data.title).trim() } : {}),
+            ...(data.targetDescription !== undefined ? { targetDescription: String(data.targetDescription).trim() } : {}),
+            ...(data.frequency !== undefined ? { frequency: data.frequency } : {}),
+            metricType: nextMetricType,
+            metricValue: nextMetricValue,
+            metricTarget: nextMetricTarget,
+            status: nextStatus,
+            entryDate: nextEntryDate,
+            ...(data.notes !== undefined ? { notes: data.notes ? String(data.notes).trim() : null } : {}),
+            ...(data.photoUrl !== undefined ? { photoUrl: data.photoUrl } : {})
+        }
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `ROUTINE:${updated.id}`,
+        pillar: updated.status === 'SELESAI' ? 'COMPLETED' : 'IN_PROGRESS',
+        title: `[Rutin - ${updated.frequency}] ${updated.title}${updated.metricValue ? ` (${updated.metricValue}${updated.metricTarget ? ` / ${updated.metricTarget}` : ''})` : ''}${updated.notes ? ` — Catatan: ${updated.notes}` : ''}`,
+        progress: updated.status === 'SELESAI' ? 100 : 50,
+        photoUrl: updated.photoUrl,
+        targetDateStr: nextEntryDate
+    });
+
+    return updated;
+}
+
+async function deleteRoutineActivity(id, user) {
+    const itemId = parseInt(id, 10);
+    const existing = await prisma.saranaRoutineActivity.findUnique({ where: { id: itemId } });
+    if (!existing) throw Object.assign(new Error('Kegiatan rutin tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat menghapus kegiatan yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    await prisma.saranaRoutineActivity.delete({ where: { id: itemId } });
+    return { deleted: true };
+}
+
+async function createIncidentalActivity(data, user) {
+    const range = getWeekRangeWIB();
+    if (!data.summary || !String(data.summary).trim()) {
+        throw Object.assign(new Error('Uraian singkat kegiatan insidentil wajib diisi.'), { statusCode: 400 });
+    }
+    const status = data.status || 'BARU';
+    const progressPercent = status === 'SELESAI'
+        ? 100
+        : status === 'BARU'
+            ? 0
+            : Math.min(100, Math.max(0, parseInt(data.progressPercent || 0, 10) || 0));
+
+    const created = await prisma.saranaIncidentalActivity.create({
+        data: {
+            requestSource: data.requestSource || 'KEJADIAN_LAPANGAN',
+            summary: String(data.summary).trim(),
+            priority: data.priority || 'PENTING',
+            status,
+            progressPercent,
+            notes: data.notes ? String(data.notes).trim() : null,
+            photoUrl: data.photoUrl || null,
+            periodStart: data.periodStart || range.periodStart,
+            periodEnd: data.periodEnd || range.periodEnd,
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null
+        }
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `INCIDENTAL:${created.id}`,
+        pillar: created.status === 'SELESAI'
+            ? 'COMPLETED'
+            : created.status === 'MENUNGGU_KEPUTUSAN'
+                ? 'OBSTACLE'
+                : 'IN_PROGRESS',
+        title: `[Insidentil - ${SOURCE_LABELS[created.requestSource] || created.requestSource}] ${created.summary}${created.status === 'DIPROSES' ? ` (${created.progressPercent}%)` : ''}${created.notes ? ` — Catatan: ${created.notes}` : ''}`,
+        progress: created.progressPercent,
+        photoUrl: created.photoUrl
+    });
+
+    return created;
+}
+
+async function updateIncidentalActivity(id, data, user) {
+    const itemId = parseInt(id, 10);
+    const existing = await prisma.saranaIncidentalActivity.findUnique({ where: { id: itemId } });
+    if (!existing) throw Object.assign(new Error('Kegiatan insidentil tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat mengubah kegiatan yang Anda input sendiri.'), { statusCode: 403 });
+    }
+
+    const nextStatus = data.status !== undefined ? data.status : existing.status;
+    let nextProgress = data.progressPercent !== undefined
+        ? Math.min(100, Math.max(0, parseInt(data.progressPercent, 10) || 0))
+        : existing.progressPercent;
+    if (nextStatus === 'SELESAI') nextProgress = 100;
+    if (nextStatus === 'BARU' && data.progressPercent === undefined) nextProgress = 0;
+
+    const updated = await prisma.saranaIncidentalActivity.update({
+        where: { id: itemId },
+        data: {
+            ...(data.requestSource !== undefined ? { requestSource: data.requestSource } : {}),
+            ...(data.summary !== undefined ? { summary: String(data.summary).trim() } : {}),
+            ...(data.priority !== undefined ? { priority: data.priority } : {}),
+            ...(data.status !== undefined ? { status: nextStatus } : {}),
+            progressPercent: nextProgress,
+            ...(data.notes !== undefined ? { notes: data.notes ? String(data.notes).trim() : null } : {}),
+            ...(data.photoUrl !== undefined ? { photoUrl: data.photoUrl } : {})
+        }
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `INCIDENTAL:${updated.id}`,
+        pillar: updated.status === 'SELESAI'
+            ? 'COMPLETED'
+            : updated.status === 'MENUNGGU_KEPUTUSAN'
+                ? 'OBSTACLE'
+                : 'IN_PROGRESS',
+        title: `[Insidentil - ${SOURCE_LABELS[updated.requestSource] || updated.requestSource}] ${updated.summary}${updated.status === 'DIPROSES' ? ` (${updated.progressPercent}%)` : ''}${updated.notes ? ` — Catatan: ${updated.notes}` : ''}`,
+        progress: updated.progressPercent,
+        photoUrl: updated.photoUrl
+    });
+
+    return updated;
+}
+
+async function deleteIncidentalActivity(id, user) {
+    const itemId = parseInt(id, 10);
+    const existing = await prisma.saranaIncidentalActivity.findUnique({ where: { id: itemId } });
+    if (!existing) throw Object.assign(new Error('Kegiatan insidentil tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat menghapus kegiatan yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    await prisma.saranaIncidentalActivity.delete({ where: { id: itemId } });
+    return { deleted: true };
+}
+
+async function createObstacle(data, user) {
+    const range = getWeekRangeWIB();
+    if (!data.obstacle || !String(data.obstacle).trim()) {
+        throw Object.assign(new Error('Uraian kendala wajib diisi.'), { statusCode: 400 });
+    }
+    const created = await prisma.saranaWeeklyObstacle.create({
+        data: {
+            obstacle: String(data.obstacle).trim(),
+            impact: data.impact ? String(data.impact).trim() : '',
+            actionTaken: data.actionTaken ? String(data.actionTaken).trim() : '',
+            supportNeeded: data.supportNeeded ? String(data.supportNeeded).trim() : '',
+            status: data.status || 'OPEN',
+            periodStart: data.periodStart || range.periodStart,
+            periodEnd: data.periodEnd || range.periodEnd,
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null
+        }
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `OBSTACLE:${created.id}`,
+        pillar: created.status === 'RESOLVED' ? 'COMPLETED' : 'OBSTACLE',
+        title: `[Kendala] ${created.obstacle}${created.supportNeeded ? ` (Butuh dukungan: ${created.supportNeeded})` : ''}`,
+        progress: created.status === 'RESOLVED' ? 100 : 0
+    });
+
+    return created;
+}
+
+async function updateObstacle(id, data, user) {
+    const obsId = parseInt(id, 10);
+    const existing = await prisma.saranaWeeklyObstacle.findUnique({ where: { id: obsId } });
+    if (!existing) throw Object.assign(new Error('Kendala tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat mengubah kendala yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    const updated = await prisma.saranaWeeklyObstacle.update({
+        where: { id: obsId },
+        data: {
+            ...(data.obstacle !== undefined ? { obstacle: String(data.obstacle).trim() } : {}),
+            ...(data.impact !== undefined ? { impact: String(data.impact || '').trim() } : {}),
+            ...(data.actionTaken !== undefined ? { actionTaken: String(data.actionTaken || '').trim() } : {}),
+            ...(data.supportNeeded !== undefined ? { supportNeeded: String(data.supportNeeded || '').trim() } : {}),
+            ...(data.status !== undefined ? { status: data.status } : {})
+        }
+    });
+
+    await syncActivityToDailyReport({
+        user,
+        sourceKey: `OBSTACLE:${updated.id}`,
+        pillar: updated.status === 'RESOLVED' ? 'COMPLETED' : 'OBSTACLE',
+        title: `[Kendala] ${updated.obstacle}${updated.supportNeeded ? ` (Butuh dukungan: ${updated.supportNeeded})` : ''}`,
+        progress: updated.status === 'RESOLVED' ? 100 : 0
+    });
+
+    return updated;
+}
+
+async function deleteObstacle(id, user) {
+    const obsId = parseInt(id, 10);
+    const existing = await prisma.saranaWeeklyObstacle.findUnique({ where: { id: obsId } });
+    if (!existing) throw Object.assign(new Error('Kendala tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat menghapus kendala yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    await prisma.saranaWeeklyObstacle.delete({ where: { id: obsId } });
+    return { deleted: true };
+}
+
+// ==========================================
+// 3. STATUS PEKANAN USER (BANNER JUMAT 10:00)
+// ==========================================
+
+async function hasUserSubmittedWeeklyUpdate(userId, periodStart, periodEnd) {
+    const [routineCount, incidentalCount, obstacleCount, stepLogCount] = await Promise.all([
+        prisma.saranaRoutineActivity.count({
+            where: { createdById: userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
+        }),
+        prisma.saranaIncidentalActivity.count({
+            where: { createdById: userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
+        }),
+        prisma.saranaWeeklyObstacle.count({
+            where: { createdById: userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
+        }),
+        prisma.saranaProjectStepLog.count({
+            where: { userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
+        })
+    ]);
+    return (routineCount + incidentalCount + obstacleCount + stepLogCount) > 0;
+}
+
+async function getMyWeeklyStatus(user) {
+    const { periodStart, periodEnd, nowWib } = getWeekRangeWIB();
+    const isKabid = isKabidSarana(user);
+    const isTeam = isSarprasTeam(user);
+
+    const [assignedStepsCount, assignedSubStepsCount] = user?.id
+        ? await Promise.all([
+            prisma.saranaProjectStep.count({ where: { picUserId: user.id } }),
+            prisma.saranaProjectSubStep.count({ where: { picUserId: user.id } })
+        ])
+        : [0, 0];
+
+    const shouldReportWeekly = !isKabid && (isTeam || assignedStepsCount > 0 || assignedSubStepsCount > 0);
+    const hasSubmitted = user?.id
+        ? await hasUserSubmittedWeeklyUpdate(user.id, periodStart, periodEnd)
+        : true;
+
+    const day = nowWib.day(); // 5 = Friday
+    const hour = nowWib.hour();
+    const isFriday = day === 5;
+    const shouldShowReminderBanner = shouldReportWeekly && !hasSubmitted && isFriday && hour >= 10;
+    const isPastDeadline11 = isFriday && hour >= 11;
+
+    return {
+        periodStart,
+        periodEnd,
+        shouldReportWeekly,
+        hasSubmitted,
+        isFriday,
+        shouldShowReminderBanner,
+        isPastDeadline11
+    };
+}
+
+// ==========================================
+// 4. LAPORAN PEKANAN KABID (6 TABEL)
+// ==========================================
+
+const SOURCE_LABELS = {
+    TIKET_UNIT: 'Tiket Unit',
+    KEPALA_BIDANG: 'Kepala Bidang',
+    PENGURUS: 'Pengurus',
+    KEJADIAN_LAPANGAN: 'Kejadian Lapangan',
+    LAINNYA: 'Lainnya'
+};
+
+const FREQ_LABELS = {
+    HARIAN: 'Harian',
+    MINGGUAN: 'Mingguan',
+    SESUAI_KEBUTUHAN: 'Sesuai Kebutuhan',
+    BULANAN: 'Bulanan',
+    TRIWULAN: 'Triwulan',
+    TAHUNAN: 'Tahunan'
+};
+
+function formatRoutineDescription(r) {
+    const parts = [];
+    if (r.targetDescription && r.targetDescription !== '-') parts.push(`Target: ${r.targetDescription}`);
+    if (r.metricValue) {
+        const targetPart = r.metricTarget ? ` / ${r.metricTarget}` : '';
+        parts.push(`Capaian: ${r.metricValue}${targetPart}`);
+    }
+    if (r.frequency) parts.push(`(${FREQ_LABELS[r.frequency] || r.frequency})`);
+    if (r.notes) parts.push(`Catatan: ${r.notes}`);
+    return parts.join(' • ') || '-';
+}
+
+async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) {
+    const range = getWeekRangeWIB();
+    const pStart = periodStart || range.periodStart;
+    const pEnd = periodEnd || range.periodEnd;
+
+    const startDt = dayjs.tz(`${pStart} 00:00:00`, WIB_TZ).toDate();
+    const endDt = dayjs.tz(`${pEnd} 23:59:59`, WIB_TZ).toDate();
+
+    const [projects, prevReport, routines, incidentals, weeklyObstacles, waridCount, unitOrderCount] = await Promise.all([
+        prisma.saranaAnnualProject.findMany({
+            include: {
+                steps: {
+                    orderBy: [{ stepOrder: 'asc' }, { id: 'asc' }],
+                    include: {
+                        subSteps: {
+                            orderBy: [{ subStepOrder: 'asc' }, { id: 'asc' }]
+                        },
+                        logs: {
+                            where: { periodStart: { lte: pEnd }, periodEnd: { gte: pStart } },
+                            orderBy: { createdAt: 'desc' }
+                        }
+                    }
+                }
+            },
+            orderBy: { id: 'asc' }
+        }),
+        prisma.saranaWeeklyReport.findFirst({
+            where: { periodEnd: { lt: pStart } },
+            orderBy: { periodEnd: 'desc' }
+        }),
+        prisma.saranaRoutineActivity.findMany({
+            where: { periodStart: { lte: pEnd }, periodEnd: { gte: pStart } },
+            orderBy: [{ entryDate: 'asc' }, { createdAt: 'asc' }]
+        }),
+        prisma.saranaIncidentalActivity.findMany({
+            where: { periodStart: { lte: pEnd }, periodEnd: { gte: pStart } },
+            orderBy: { createdAt: 'asc' }
+        }),
+        prisma.saranaWeeklyObstacle.findMany({
+            where: { periodStart: { lte: pEnd }, periodEnd: { gte: pStart } },
+            orderBy: { createdAt: 'asc' }
+        }),
+        prisma.uniformSale.count({
+            where: {
+                type: 'RETAIL',
+                status: { in: ['SELESAI', 'COMPLETED'] },
+                completedAt: { gte: startDt, lte: endDt }
+            }
+        }),
+        prisma.uniformSale.count({
+            where: {
+                type: { in: ['SPMB', 'UNIT_ORDER'] },
+                status: { in: ['SELESAI', 'COMPLETED'] },
+                completedAt: { gte: startDt, lte: endDt }
+            }
+        })
+    ]);
+
+    const prevProjectsArr = Array.isArray(prevReport?.annualProjectsJson) ? prevReport.annualProjectsJson : [];
+    const prevByProjectId = new Map();
+    const prevByName = new Map();
+    for (const pp of prevProjectsArr) {
+        if (pp.projectId) prevByProjectId.set(Number(pp.projectId), pp);
+        if (pp.projectName) prevByName.set(String(pp.projectName).toLowerCase().trim(), pp);
+    }
+
+    const annualProjectsJson = projects.map((proj) => {
+        const acc = computeProjectProgress(proj.steps);
+        const prev = prevByProjectId.get(proj.id) || prevByName.get(proj.name.toLowerCase().trim());
+        const lastWeekProgress = prev?.thisWeekProgress || '-';
+
+        // Gather logs/activities updated during this week
+        const stepNotes = [];
+        for (const st of proj.steps) {
+            if (st.logs && st.logs.length > 0) {
+                const latestLog = st.logs[0];
+                if (latestLog.activityNote) {
+                    stepNotes.push(`${st.title}: ${latestLog.activityNote} (${latestLog.progressPercent}%)`);
+                } else {
+                    stepNotes.push(`${st.title} (${latestLog.progressPercent}%)`);
+                }
+            }
+        }
+        const firstUnfinished = proj.steps.find((s) => (s.progressPercent || 0) < 100);
+        const thisWeekProgress = stepNotes.length > 0
+            ? `${stepNotes[0].split(':')[0]} (${acc}%)`
+            : `${acc}%`;
+        const thisWeekActivity = stepNotes.length > 0
+            ? stepNotes.join('; ')
+            : (firstUnfinished?.lastActivityNote || firstUnfinished?.title || '-');
+
+        return {
+            projectId: proj.id,
+            projectName: proj.name,
+            target: proj.target,
+            lastWeekProgress,
+            thisWeekProgress,
+            thisWeekActivity,
+            status: proj.status === 'SELESAI' || acc >= 100 ? 'Selesai' : 'On Progress'
+        };
+    });
+
+    // Akumulasi harian untuk kegiatan rutin bertipe HARIAN pada template/nama yang sama
+    const routineActivitiesJson = [];
+    const dailyGroups = new Map();
+    const nonDailyRoutines = [];
+
+    for (const r of routines) {
+        if (r.frequency === 'HARIAN' || r.frequency === 'SESUAI_KEBUTUHAN') {
+            const gKey = r.templateId ? `tpl:${r.templateId}` : `title:${String(r.title || '').toLowerCase().trim()}`;
+            if (!dailyGroups.has(gKey)) dailyGroups.set(gKey, []);
+            dailyGroups.get(gKey).push(r);
+        } else {
+            nonDailyRoutines.push(r);
+        }
+    }
+
+    for (const groupItems of dailyGroups.values()) {
+        const first = groupItems[0];
+        const latest = groupItems[groupItems.length - 1];
+        let desc = '';
+
+        if (first.metricType === 'JUMLAH') {
+            const sumVal = groupItems.reduce((acc, it) => {
+                const n = parseFloat(String(it.metricValue || '').replace(/[^\d.-]/g, ''));
+                return acc + (Number.isFinite(n) ? n : 0);
+            }, 0);
+            const dailyBreakdown = groupItems
+                .map((it) => {
+                    const dayStr = it.entryDate ? dayjs(it.entryDate).locale('id').format('ddd') : '';
+                    return `${dayStr ? `${dayStr}: ` : ''}${it.metricValue || 0}`;
+                })
+                .join(', ');
+            const targetPart = first.metricTarget ? ` / Target ${first.metricTarget}` : '';
+            const freqTag = FREQ_LABELS[first.frequency] || 'Harian';
+            desc = `Total Pekan Ini: ${sumVal}${targetPart} (${dailyBreakdown}) • ${freqTag}`;
+        } else if (first.metricType === 'SUDAH_BELUM' || first.metricType === 'SLA_WAKTU') {
+            const doneDays = groupItems.filter((it) => it.status === 'SELESAI' || String(it.metricValue || '').toLowerCase().includes('sudah')).length;
+            desc = `Terlaksana ${doneDays} dari ${groupItems.length} entri harian (Target: ${first.targetDescription || '-'})`;
+        } else {
+            desc = formatRoutineDescription(latest);
+        }
+
+        const allDone = groupItems.every((it) => it.status === 'SELESAI');
+        routineActivitiesJson.push({
+            routineId: first.id,
+            jobName: first.title,
+            description: desc,
+            status: allDone ? 'Selesai' : 'On Progress',
+            photoUrl: latest.photoUrl || null,
+            by: [...new Set(groupItems.map((it) => it.createdByName).filter(Boolean))].join(', ') || '-'
+        });
+    }
+
+    for (const r of nonDailyRoutines) {
+        routineActivitiesJson.push({
+            routineId: r.id,
+            jobName: r.title,
+            description: formatRoutineDescription(r),
+            status: r.status === 'SELESAI' ? 'Selesai' : r.status === 'BELUM' ? 'Belum' : 'On Progress',
+            photoUrl: r.photoUrl || null,
+            by: r.createdByName || '-'
+        });
+    }
+
+    // Auto-append real system uniform summary if not already manually added
+    if (waridCount > 0 && !routineActivitiesJson.some((r) => r.jobName.toLowerCase().includes('warid'))) {
+        routineActivitiesJson.push({
+            jobName: 'Menyediakan pesanan seragam (Warid)',
+            description: `${waridCount} Warid selesai terlayani`,
+            status: 'Selesai'
+        });
+    }
+    if (unitOrderCount > 0 && !routineActivitiesJson.some((r) => r.jobName.toLowerCase().includes('pesanan unit'))) {
+        routineActivitiesJson.push({
+            jobName: 'Menyediakan Pesanan Unit',
+            description: `${unitOrderCount} Unit terlayani pesanannya`,
+            status: 'Selesai'
+        });
+    }
+
+    const incidentalActivitiesJson = incidentals.map((inc) => ({
+        incidentalId: inc.id,
+        jobName: `${SOURCE_LABELS[inc.requestSource] || inc.requestSource} (${inc.priority})`,
+        description: inc.notes ? `${inc.summary} (Catatan: ${inc.notes})` : inc.summary,
+        status: inc.status === 'SELESAI'
+            ? 'Selesai'
+            : inc.status === 'MENUNGGU_KEPUTUSAN'
+                ? 'Menunggu Keputusan'
+                : inc.status === 'DIPROSES'
+                    ? `On Progress (${inc.progressPercent || 0}%)`
+                    : 'Baru',
+        photoUrl: inc.photoUrl || null,
+        by: inc.createdByName || '-'
+    }));
+
+    // Rencana Kerja Pekan Depan:
+    // 1. Proyek -> ambil sub-langkah / langkah yang belum selesai (< 100%)
+    // 2. Non-Proyek -> ambil rutin aktif & insidentil yang belum selesai
+    const nextWeekTargetsJson = [];
+    for (const proj of projects) {
+        const unfinishedSteps = proj.steps.filter((s) => (s.progressPercent || 0) < 100 && s.status !== 'SELESAI');
+        if (unfinishedSteps.length > 0) {
+            const nextStep = unfinishedSteps[0];
+            const unfinishedSubs = (nextStep.subSteps || []).filter((sub) => (sub.progressPercent || 0) < 100 && sub.status !== 'SELESAI');
+            const targetItem = unfinishedSubs.length > 0 ? unfinishedSubs[0] : nextStep;
+            const estDate = targetItem.estimatedFinishDate || nextStep.estimatedFinishDate || proj.targetFinishDate;
+            nextWeekTargetsJson.push({
+                category: 'Proyek',
+                activityName: proj.name,
+                target: unfinishedSubs.length > 0 ? `${nextStep.title} — ${targetItem.title}` : nextStep.title,
+                estimatedFinish: estDate
+                    ? dayjs(estDate).locale('id').format('D MMMM YYYY')
+                    : 'Belum ditetapkan'
+            });
+        }
+    }
+    for (const r of routines) {
+        if (r.frequency === 'HARIAN' || r.frequency === 'MINGGUAN' || r.status !== 'SELESAI') {
+            nextWeekTargetsJson.push({
+                category: 'Non Proyek',
+                activityName: r.title,
+                target: r.targetDescription || r.title,
+                estimatedFinish: r.frequency === 'HARIAN' ? 'Sepanjang hari' : 'Pekan depan'
+            });
+        }
+    }
+    for (const inc of incidentals) {
+        if (inc.status !== 'SELESAI') {
+            nextWeekTargetsJson.push({
+                category: 'Non Proyek',
+                activityName: `Tindak Lanjut: ${SOURCE_LABELS[inc.requestSource] || inc.requestSource}`,
+                target: inc.summary,
+                estimatedFinish: inc.status === 'MENUNGGU_KEPUTUSAN' ? 'Menunggu keputusan' : 'Pekan depan'
+            });
+        }
+    }
+    const customNextWeekPlans = await prisma.saranaNextWeekPlan.findMany({
+        where: {
+            periodStart: { lte: pEnd },
+            periodEnd: { gte: pStart }
+        },
+        orderBy: [{ createdAt: 'asc' }]
+    });
+    for (const nwp of customNextWeekPlans) {
+        nextWeekTargetsJson.push({
+            category: nwp.category || 'Non Proyek',
+            activityName: nwp.activityName,
+            target: nwp.target,
+            estimatedFinish: nwp.estimatedFinish || 'Pekan depan'
+        });
+    }
+
+    // Hal yang Perlu Keputusan -> otomatis tarik insidentil berstatus MENUNGGU_KEPUTUSAN
+    const decisionsNeededJson = incidentals
+        .filter((inc) => inc.status === 'MENUNGGU_KEPUTUSAN')
+        .map((inc) => ({
+            decisionTopic: inc.summary,
+            reason: `Permintaan dari ${SOURCE_LABELS[inc.requestSource] || inc.requestSource} (Prioritas: ${inc.priority})`,
+            recommendation: '-',
+            impactIfUndecided: '-'
+        }));
+
+    let obstaclesJson = weeklyObstacles.map((o) => ({
+        obstacleId: o.id,
+        obstacle: o.obstacle,
+        impact: o.impact || '-',
+        actionTaken: o.actionTaken || '-',
+        supportNeeded: o.supportNeeded || '-'
+    }));
+
+    // Optional AI enrichment for recommendations & obstacles
+    if (useAi && (decisionsNeededJson.length > 0 || incidentals.length > 0)) {
+        try {
+            const prompt = `Anda adalah asisten Kepala Bidang Sarana Yayasan Dar El-Iman.
+Berdasarkan data pekan ${pStart} s/d ${pEnd}:
+- Insidentil Menunggu Keputusan: ${JSON.stringify(decisionsNeededJson)}
+- Insidentil Prioritas Mendesak/Penting: ${JSON.stringify(incidentals.filter(i => i.priority !== 'BIASA').map(i => i.summary))}
+
+Berikan JSON valid SAJA (tanpa markdown) dengan struktur:
+{
+  "decisions": [{ "decisionTopic": "...", "reason": "...", "recommendation": "...", "impactIfUndecided": "..." }],
+  "obstacles": [{ "obstacle": "...", "impact": "...", "actionTaken": "...", "supportNeeded": "..." }]
+}
+Jika tidak ada kendala nyata, isi "obstacles": []. Buat bahasa Indonesia yang formal, singkat, dan praktis.`;
+            const aiResp = await aiService.generateContentWithFallback(prompt);
+            const rawText = aiResp?.response?.text ? aiResp.response.text() : String(aiResp || '');
+            const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+                const parsed = JSON.parse(jsonMatch[0]);
+                if (Array.isArray(parsed.decisions) && parsed.decisions.length > 0 && decisionsNeededJson.length > 0) {
+                    parsed.decisions.forEach((d, idx) => {
+                        if (decisionsNeededJson[idx]) {
+                            decisionsNeededJson[idx].recommendation = d.recommendation || decisionsNeededJson[idx].recommendation;
+                            decisionsNeededJson[idx].impactIfUndecided = d.impactIfUndecided || decisionsNeededJson[idx].impactIfUndecided;
+                        }
+                    });
+                }
+                if (Array.isArray(parsed.obstacles)) {
+                    obstaclesJson = parsed.obstacles;
+                }
+            }
+        } catch (aiErr) {
+            console.warn('[WeeklySarana] AI enrichment skipped:', aiErr.message);
+        }
+    }
+
+    return {
+        title: 'LAPORAN PEKANAN BIDANG SARANA',
+        periodStart: pStart,
+        periodEnd: pEnd,
+        status: 'DRAFT',
+        annualProjectsJson,
+        routineActivitiesJson,
+        incidentalActivitiesJson,
+        obstaclesJson,
+        nextWeekTargetsJson,
+        decisionsNeededJson
+    };
+}
+
+async function listWeeklyReports() {
+    return prisma.saranaWeeklyReport.findMany({
+        orderBy: [{ periodStart: 'desc' }]
+    });
+}
+
+async function getWeeklyReportByPeriod(periodStart, periodEnd) {
+    return prisma.saranaWeeklyReport.findUnique({
+        where: { periodStart_periodEnd: { periodStart, periodEnd } }
+    });
+}
+
+async function saveWeeklyReport(data, user) {
+    const range = getWeekRangeWIB();
+    const pStart = data.periodStart || range.periodStart;
+    const pEnd = data.periodEnd || range.periodEnd;
+    const nextStatus = data.status === 'FINAL' ? 'FINAL' : 'DRAFT';
+
+    return prisma.saranaWeeklyReport.upsert({
+        where: { periodStart_periodEnd: { periodStart: pStart, periodEnd: pEnd } },
+        create: {
+            title: data.title || 'LAPORAN PEKANAN BIDANG SARANA',
+            periodStart: pStart,
+            periodEnd: pEnd,
+            status: nextStatus,
+            annualProjectsJson: data.annualProjectsJson || [],
+            routineActivitiesJson: data.routineActivitiesJson || [],
+            incidentalActivitiesJson: data.incidentalActivitiesJson || [],
+            obstaclesJson: data.obstaclesJson || [],
+            nextWeekTargetsJson: data.nextWeekTargetsJson || [],
+            decisionsNeededJson: data.decisionsNeededJson || [],
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null,
+            finalizedAt: nextStatus === 'FINAL' ? new Date() : null
+        },
+        update: {
+            title: data.title || 'LAPORAN PEKANAN BIDANG SARANA',
+            status: nextStatus,
+            annualProjectsJson: data.annualProjectsJson || [],
+            routineActivitiesJson: data.routineActivitiesJson || [],
+            incidentalActivitiesJson: data.incidentalActivitiesJson || [],
+            obstaclesJson: data.obstaclesJson || [],
+            nextWeekTargetsJson: data.nextWeekTargetsJson || [],
+            decisionsNeededJson: data.decisionsNeededJson || [],
+            finalizedAt: nextStatus === 'FINAL' ? new Date() : null
+        }
+    });
+}
+
+// ==========================================
+// 5. PENGINGAT PEKANAN JUMAT 10:00 & 11:05 WIB
+// ==========================================
+
+async function getTargetSarprasStaffUsers() {
+    const users = await prisma.user.findMany({
+        select: { id: true, name: true, username: true, role: true, position: true, phone: true }
+    });
+    return users.filter((u) => !isKabidSarana(u) && isSarprasTeam(u));
+}
+
+async function sendWeeklySaranaReminders() {
+    const { periodStart, periodEnd } = getWeekRangeWIB();
+    const staffUsers = await getTargetSarprasStaffUsers();
+    let sentCount = 0;
+
+    for (const staff of staffUsers) {
+        if (!staff.phone) continue;
+        const hasSubmitted = await hasUserSubmittedWeeklyUpdate(staff.id, periodStart, periodEnd);
+        if (hasSubmitted) continue; // Smart skip: sudah mencicil input pekan ini
+
+        const msg = `*PENGINGAT LAPORAN PEKANAN SARPRAS*\n\n` +
+            `Assalamu'alaikum Warahmatullahi Wabarakatuh,\n` +
+            `Yth. *${staff.name || staff.username}*\n\n` +
+            `Mohon melengkapi *Laporan Pekanan Bidang Sarana* (Tab *Proyek Tahunan* / *Non Proyek: Rutin & Insidentil*) untuk pekan *${periodStart} s/d ${periodEnd}*.\n\n` +
+            `⏳ *Batas Pengisian:* Sebelum pukul *11:00 WIB* hari ini.\n\n` +
+            `Syukron, Jazakumullahu Khairan.`;
+
+        try {
+            await sendMessage(staff.phone, msg);
+            sentCount++;
+        } catch (err) {
+            console.error(`[WeeklySarana] Gagal kirim WA ke ${staff.name}:`, err.message);
+        }
+    }
+
+    console.log(`[WeeklySarana] Friday 10:00 reminder sent to ${sentCount} staff.`);
+    return { sentCount };
+}
+
+async function notifyKabidWeeklyRecap() {
+    const { periodStart, periodEnd } = getWeekRangeWIB();
+    const allUsers = await prisma.user.findMany({
+        select: { id: true, name: true, username: true, role: true, position: true, phone: true }
+    });
+
+    const kabidUsers = allUsers.filter((u) => isKabidSarana(u) && u.phone);
+    if (kabidUsers.length === 0) return null;
+
+    const staffUsers = allUsers.filter((u) => !isKabidSarana(u) && isSarprasTeam(u));
+    const submittedNames = [];
+    const missingNames = [];
+
+    for (const s of staffUsers) {
+        const ok = await hasUserSubmittedWeeklyUpdate(s.id, periodStart, periodEnd);
+        if (ok) submittedNames.push(s.name || s.username);
+        else missingNames.push(s.name || s.username);
+    }
+
+    const msg = `*REKAP PENGISIAN LAPORAN PEKANAN (11:05 WIB)*\n` +
+        `Periode: *${periodStart} s/d ${periodEnd}*\n\n` +
+        `✅ *Sudah Mengisi (${submittedNames.length}):*\n${submittedNames.length > 0 ? submittedNames.map(n => `• ${n}`).join('\n') : '-'}\n\n` +
+        `⚠️ *Belum Mengisi (${missingNames.length}):*\n${missingNames.length > 0 ? missingNames.map(n => `• ${n}`).join('\n') : 'Semua staf sudah mengisi!'}\n\n` +
+        `Silakan buka *Kantor AI → Tab Laporan Pekanan* untuk menarik data otomatis & menyusun laporan resmi.`;
+
+    for (const kabid of kabidUsers) {
+        try {
+            await sendMessage(kabid.phone, msg);
+        } catch (err) {
+            console.error(`[WeeklySarana] Gagal kirim rekap Kabid ke ${kabid.name}:`, err.message);
+        }
+    }
+    return { submitted: submittedNames.length, missing: missingNames.length };
+}
+
+module.exports = {
+    isKabidSarana,
+    isSarprasTeam,
+    getNowWIB,
+    getDevClockStatus,
+    setDevClock,
+    getWeekRangeWIB,
+    listProjects,
+    createProject,
+    updateProject,
+    deleteProject,
+    updateStepProgress,
+    updateSubStepProgress,
+    listRoutineTemplates,
+    createRoutineTemplate,
+    updateRoutineTemplate,
+    reviewRoutineTemplate,
+    deleteRoutineTemplate,
+    listNonProjectActivities,
+    createRoutineActivity,
+    updateRoutineActivity,
+    deleteRoutineActivity,
+    createIncidentalActivity,
+    updateIncidentalActivity,
+    deleteIncidentalActivity,
+    createObstacle,
+    updateObstacle,
+    deleteObstacle,
+    createNextWeekPlan,
+    updateNextWeekPlan,
+    deleteNextWeekPlan,
+    getMyWeeklyStatus,
+    autoDraftWeeklyReport,
+    listWeeklyReports,
+    getWeeklyReportByPeriod,
+    saveWeeklyReport,
+    sendWeeklySaranaReminders,
+    notifyKabidWeeklyRecap
+};

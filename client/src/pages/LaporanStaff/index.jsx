@@ -5,7 +5,7 @@ import {
     Clock, CheckCircle, CheckCircle2, AlertTriangle, AlertCircle, Sparkles,
     Search, Filter, Download, Printer, Award, TrendingUp, ChevronRight,
     ChevronDown, MessageSquare, Send, CheckSquare, Eye, ShieldCheck, Tag,
-    BookOpen, Target, GraduationCap, Activity, Layers, Zap, BookCheck
+    BookOpen, Target, GraduationCap, Activity, Layers, Zap, BookCheck, History
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import api from '../../lib/axios';
@@ -18,13 +18,16 @@ import { DIVISION_TAGS, ROUTINE_TEMPLATES } from './constants';
 // Subcomponents
 import ExecutiveDashboardTab from './tabs/ExecutiveDashboardTab';
 import TeamMonitoringTab from './tabs/TeamMonitoringTab';
-import DailyReportFormTab from './tabs/DailyReportFormTab';
+import DailyReportSummaryTab from './tabs/DailyReportSummaryTab';
+import ReportHistoryTab from './tabs/ReportHistoryTab';
 import DisciplineMatrixTab from './tabs/DisciplineMatrixTab';
 import WeeklyPdfTab from './tabs/WeeklyPdfTab';
 import AssignmentsTab from './tabs/AssignmentsTab';
 import WorkPlanTab from './tabs/WorkPlanTab';
 import TrainingTab from './tabs/TrainingTab';
 import KajianTab from './tabs/KajianTab';
+import AnnualProjectsTab from './tabs/AnnualProjectsTab';
+import NonProjectWeeklyTab from './tabs/NonProjectWeeklyTab';
 
 // Subcomponents Kinerja & Strategis (Digabung dari KinerjaManajemen)
 import MbeRadarTab from '../KinerjaManajemen/tabs/MbeRadarTab';
@@ -103,8 +106,8 @@ const LaporanStaff = () => {
         return role === 'ADMIN_ASET' || pos.includes('admin aset') || pos.includes('manajemen aset');
     }, [user.position, user.role]);
 
-    // 6 Tab yang dibatasi untuk Admin Aset dan Staf Non-Kabid: Laporan Harian, Penugasan, Rencana, Setoran Hafalan, Pelatihan, Kehadiran Kajian
-    const STAFF_ALLOWED_TABS = useMemo(() => ['laporan', 'penugasan', 'perencanaan', 'hafalan', 'pelatihan', 'kajian'], []);
+    // Tab yang dibatasi untuk Admin Aset dan Staf Non-Kabid: Proyek Tahunan, Non Proyek, Riwayat Laporan, Penugasan, Rencana, Setoran Hafalan, Pelatihan, Kehadiran Kajian
+    const STAFF_ALLOWED_TABS = useMemo(() => ['proyek-tahunan', 'non-proyek', 'riwayat-laporan', 'penugasan', 'perencanaan', 'hafalan', 'pelatihan', 'kajian'], []);
 
     const userDivision = useMemo(() => {
         const pos = (user.position || '').toLowerCase();
@@ -123,31 +126,38 @@ const LaporanStaff = () => {
     const [activeTab, setActiveTab] = useState(() => {
         if (tab) {
             if (!isOnlyKabidSarana && !STAFF_ALLOWED_TABS.includes(tab)) {
-                return 'laporan';
+                return 'non-proyek';
             }
             return tab;
         }
-        return isOnlyKabidSarana ? 'dashboard' : 'laporan';
+        return isOnlyKabidSarana ? 'dashboard' : 'non-proyek';
     });
 
     useEffect(() => {
         if (tab && tab !== activeTab) {
             if (!isOnlyKabidSarana && !STAFF_ALLOWED_TABS.includes(tab)) {
-                setActiveTab('laporan');
+                setActiveTab('non-proyek');
             } else {
                 setActiveTab(tab);
             }
         }
     }, [tab, isOnlyKabidSarana, STAFF_ALLOWED_TABS]);
 
-    // Guard: Admin Aset & Staf terbatas hanya pada 5 tab
+    // Guard: Admin Aset & Staf terbatas hanya pada tab yang diizinkan
     useEffect(() => {
         if (!isOnlyKabidSarana && !STAFF_ALLOWED_TABS.includes(activeTab)) {
-            setActiveTab('laporan');
+            setActiveTab('non-proyek');
         }
     }, [isOnlyKabidSarana, activeTab, STAFF_ALLOWED_TABS]);
 
     // General States
+    const isLocalhost = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    const [devClock, setDevClock] = useState(null);
+    const [devDateInput, setDevDateInput] = useState(dayjs().format('YYYY-MM-DD'));
+    const [devTimeInput, setDevTimeInput] = useState('09:00');
+    const [savingDevClock, setSavingDevClock] = useState(false);
+    const [devClockVersion, setDevClockVersion] = useState(0);
+
     const [selectedDate, setSelectedDate] = useState(dayjs().format('YYYY-MM-DD'));
     const handleSetSelectedDate = (val) => {
         if (!val) return;
@@ -164,6 +174,50 @@ const LaporanStaff = () => {
     const [monitoringPreset, setMonitoringPreset] = useState('TODAY');
     const [monitoringStartDate, setMonitoringStartDate] = useState(dayjs().format('YYYY-MM-DD'));
     const [monitoringEndDate, setMonitoringEndDate] = useState(dayjs().format('YYYY-MM-DD'));
+
+    useEffect(() => {
+        if (!isLocalhost) return;
+        api.get('/weekly-sarana/dev-clock')
+            .then((res) => {
+                const data = res.data || {};
+                setDevClock(data);
+                if (data.active && data.date) {
+                    setDevDateInput(data.date);
+                    setDevTimeInput(data.time || '09:00');
+                    setSelectedDate(data.date);
+                }
+            })
+            .catch(() => {});
+    }, [isLocalhost]);
+
+    const applyDevClock = async (nextDate, nextTime = devTimeInput) => {
+        if (!isLocalhost) return;
+        setSavingDevClock(true);
+        try {
+            const res = await api.post('/weekly-sarana/dev-clock', {
+                date: nextDate || null,
+                time: nextTime || '09:00'
+            });
+            const data = res.data || {};
+            setDevClock(data);
+            setDevClockVersion((v) => v + 1);
+            if (data.active && data.date) {
+                setDevDateInput(data.date);
+                setDevTimeInput(data.time || '09:00');
+                setSelectedDate(data.date);
+            } else {
+                const todayStr = dayjs().format('YYYY-MM-DD');
+                setDevDateInput(todayStr);
+                setDevTimeInput('09:00');
+                setSelectedDate(todayStr);
+            }
+            window.dispatchEvent(new CustomEvent('sarana-dev-clock-changed', { detail: data }));
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal mengubah tanggal simulasi localhost.');
+        } finally {
+            setSavingDevClock(false);
+        }
+    };
     const [selectedStaffId, setSelectedStaffId] = useState('');
     const [filterCategory, setFilterCategory] = useState('ALL');
     const [filterStatus, setFilterStatus] = useState('ALL');
@@ -385,10 +439,17 @@ const LaporanStaff = () => {
             if (isOnlyKabidSarana) fetchStaffList();
         } else if (activeTab === 'hafalan') {
             if (isOnlyKabidSarana) fetchStaffList();
+            setLoading(false);
         } else if (activeTab === 'pelatihan') {
             fetchStaffList();
+            setLoading(false);
+        } else if (activeTab === 'proyek-tahunan' || activeTab === 'non-proyek') {
+            if (isOnlyKabidSarana || isKabid) fetchStaffList();
+            setLoading(false);
+        } else {
+            setLoading(false);
         }
-    }, [activeTab, selectedDate, matrixMonth, weeklyStartDate, weeklyEndDate, pdcaStartDate, pdcaEndDate, isOnlyKabidSarana]);
+    }, [activeTab, selectedDate, matrixMonth, weeklyStartDate, weeklyEndDate, pdcaStartDate, pdcaEndDate, isOnlyKabidSarana, isKabid]);
 
     // Fetch reports feed whenever filters/dates change in monitoring tab
     useEffect(() => {
@@ -1877,9 +1938,9 @@ const LaporanStaff = () => {
                         <p className="text-slate-400 text-[11px] sm:text-sm font-medium mt-0.5 line-clamp-1 sm:line-clamp-none">
                             {isOnlyKabidSarana
                                 ? (activeTab === 'laporan' 
-                                    ? 'Catat agenda dan progres kerja harian Kepala Bidang Sarana (Metode PPP), foto bukti lapangan, dan simpan laporan.' 
+                                    ? 'Ringkasan aktivitas harian otomatis dari Proyek Tahunan, Non Proyek, dan arsip laporan.' 
                                     : 'Pusat kendali kinerja terpadu: Sasaran strategis (OKR), radar kendala (MBE), siklus mutu PDCA, monitoring tim, dan rekapitulasi pekanan.')
-                                : 'Kelola laporan harian capaian kerja metode PPP (Progress, Plan, Problem), penugasan, rencana, setoran hafalan, dan pelatihan.'}
+                                : 'Kelola progres Proyek Tahunan, kegiatan Non Proyek, penugasan, rencana, setoran hafalan, dan pelatihan.'}
                         </p>
                     </div>
                 </div>
@@ -1952,6 +2013,96 @@ const LaporanStaff = () => {
                     )}
                 </div>
             </div>
+
+            {/* LOCALHOST DATE SIMULATOR BAR (DEV ONLY) */}
+            {isLocalhost && devClock?.allowed && (
+                <div className={`rounded-2xl border p-3 sm:px-4 sm:py-3 print:hidden no-print flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${
+                    devClock.active
+                        ? 'bg-amber-50 border-amber-300 text-amber-900'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                            devClock.active ? 'bg-amber-500 text-white' : 'bg-slate-200 text-slate-700'
+                        }`}>
+                            {devClock.active ? 'Simulasi Aktif' : 'Localhost Dev'}
+                        </span>
+                        <span className="font-bold">
+                            Uji Tanggal Laporan Harian &amp; Pekanan:
+                        </span>
+                        <span className="text-[11px] font-medium opacity-80">
+                            {devClock.active
+                                ? `${devClock.effectiveDate} ${devClock.effectiveTime} WIB (Pekan ${devClock.periodStart} s/d ${devClock.periodEnd})`
+                                : `Real-time (${devClock.effectiveDate} WIB)`}
+                        </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                            type="button"
+                            disabled={savingDevClock}
+                            onClick={() => {
+                                const mon = dayjs(devDateInput || dayjs()).day(1).format('YYYY-MM-DD');
+                                applyDevClock(mon, '09:00');
+                            }}
+                            className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                        >
+                            Senin
+                        </button>
+                        <button
+                            type="button"
+                            disabled={savingDevClock}
+                            onClick={() => {
+                                const tue = dayjs(devDateInput || dayjs()).day(2).format('YYYY-MM-DD');
+                                applyDevClock(tue, '09:00');
+                            }}
+                            className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                        >
+                            Selasa
+                        </button>
+                        <button
+                            type="button"
+                            disabled={savingDevClock}
+                            onClick={() => {
+                                const fri = dayjs(devDateInput || dayjs()).day(5).format('YYYY-MM-DD');
+                                applyDevClock(fri, '10:05');
+                            }}
+                            className="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                        >
+                            Jumat 10:05
+                        </button>
+                        <input
+                            type="date"
+                            value={devDateInput}
+                            onChange={(e) => setDevDateInput(e.target.value)}
+                            className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700"
+                        />
+                        <input
+                            type="time"
+                            value={devTimeInput}
+                            onChange={(e) => setDevTimeInput(e.target.value)}
+                            className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-bold text-slate-700"
+                        />
+                        <button
+                            type="button"
+                            disabled={savingDevClock || !devDateInput}
+                            onClick={() => applyDevClock(devDateInput, devTimeInput)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                            {savingDevClock ? 'Menyimpan...' : 'Terapkan'}
+                        </button>
+                        {devClock.active && (
+                            <button
+                                type="button"
+                                disabled={savingDevClock}
+                                onClick={() => applyDevClock(null, '09:00')}
+                                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                                Reset Real-Time
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
 
             {/* TAB NAVIGATION: KABID SARANA (SEMUA 12 TAB) vs ADMIN ASET (TERBATAS 5 TAB) */}
             {isOnlyKabidSarana ? (
@@ -2080,17 +2231,43 @@ const LaporanStaff = () => {
                             </button>
                         )}
 
-                        {/* 8. Isi Laporan Harian Kabid */}
+                        {/* 8. Proyek Tahunan & Non Proyek (Pekanan) */}
+                        {(kabidTabCategory === 'ALL' || kabidTabCategory === 'OPERASIONAL') && (
+                            <>
+                                <button
+                                    onClick={() => setActiveTab('proyek-tahunan')}
+                                    className={`px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer shadow-xs ${
+                                        activeTab === 'proyek-tahunan'
+                                            ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25 ring-2 ring-blue-600/20'
+                                            : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100/90 border border-slate-200'
+                                    }`}
+                                >
+                                    <Target size={15} /> Proyek Tahunan
+                                </button>
+                                <button
+                                    onClick={() => setActiveTab('non-proyek')}
+                                    className={`px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer shadow-xs ${
+                                        activeTab === 'non-proyek'
+                                            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25 ring-2 ring-indigo-600/20'
+                                            : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100/90 border border-slate-200'
+                                    }`}
+                                >
+                                    <Layers size={15} /> Non Proyek (Rutin &amp; Insidentil)
+                                </button>
+                            </>
+                        )}
+
+                        {/* 9. Riwayat Laporan Kabid */}
                         {(kabidTabCategory === 'ALL' || kabidTabCategory === 'OPERASIONAL') && (
                             <button
-                                onClick={() => setActiveTab('laporan')}
+                                onClick={() => setActiveTab('riwayat-laporan')}
                                 className={`px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer shadow-xs ${
-                                    activeTab === 'laporan'
-                                        ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25 ring-2 ring-blue-600/20'
+                                    activeTab === 'riwayat-laporan'
+                                        ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25 ring-2 ring-indigo-600/20'
                                         : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100/90 border border-slate-200'
                                 }`}
                             >
-                                <FileText size={15} /> Isi Laporan Harian
+                                <History size={15} /> Riwayat Laporan
                             </button>
                         )}
 
@@ -2169,14 +2346,34 @@ const LaporanStaff = () => {
                 /* TAB NAVIGATION: ADMIN ASET & STAF (TERBATAS DI 5 TAB) */
                 <div className="sticky top-0 z-20 bg-slate-50/95 backdrop-blur-md -mx-4 px-4 sm:mx-0 sm:px-0 py-2.5 sm:py-3 flex items-center gap-2 sm:gap-2.5 overflow-x-auto border-b border-slate-200/90 print:hidden no-print scrollbar-none">
                     <button
-                        onClick={() => setActiveTab('laporan')}
+                        onClick={() => setActiveTab('proyek-tahunan')}
                         className={`px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 whitespace-nowrap cursor-pointer shadow-xs ${
-                            activeTab === 'laporan'
+                            activeTab === 'proyek-tahunan'
                                 ? 'bg-blue-600 text-white shadow-md shadow-blue-500/25 ring-2 ring-blue-600/20'
                                 : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100/90 border border-slate-200'
                         }`}
                     >
-                        <FileText size={16} /> Laporan Harian
+                        <Target size={16} /> Proyek Tahunan
+                    </button>
+                    <button
+                        onClick={() => setActiveTab('non-proyek')}
+                        className={`px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 whitespace-nowrap cursor-pointer shadow-xs ${
+                            activeTab === 'non-proyek'
+                                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25 ring-2 ring-indigo-600/20'
+                                : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100/90 border border-slate-200'
+                        }`}
+                    >
+                        <Layers size={16} /> Non Proyek (Rutin &amp; Insidentil)
+                    </button>
+                    <button
+                        onClick={() => setActiveTab('riwayat-laporan')}
+                        className={`px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl sm:rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center gap-2 shrink-0 whitespace-nowrap cursor-pointer shadow-xs ${
+                            activeTab === 'riwayat-laporan'
+                                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/25 ring-2 ring-indigo-600/20'
+                                : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100/90 border border-slate-200'
+                        }`}
+                    >
+                        <History size={16} /> Riwayat Laporan
                     </button>
                     <button
                         onClick={() => setActiveTab('penugasan')}
@@ -2418,71 +2615,11 @@ const LaporanStaff = () => {
                         />
                     )}
 
-                    {/* TAB: LAPORAN HARIAN SAYA (METODE PPP) */}
-                    {activeTab === 'laporan' && (
-                        <DailyReportFormTab
-                            user={user}
-                            userDivision={userDivision}
-                            selectedDate={selectedDate}
-                            setSelectedDate={handleSetSelectedDate}
-                            completedItems={completedItems}
-                            setCompletedItems={setCompletedItems}
-                            inProgressItems={inProgressItems}
-                            setInProgressItems={setInProgressItems}
-                            hasObstacle={hasObstacle}
-                            setHasObstacle={setHasObstacle}
-                            obstacleItems={obstacleItems}
-                            setObstacleItems={setObstacleItems}
-                            tomorrowPlans={tomorrowPlans}
-                            setTomorrowPlans={setTomorrowPlans}
-                            morningPoints={morningPoints}
-                            setMorningPoints={setMorningPoints}
-                            afternoonPoints={afternoonPoints}
-                            setAfternoonPoints={setAfternoonPoints}
-                            personalStats={personalStats}
-                            saving={saving}
-                            handleSaveReport={handleSaveReport}
-                            uploadingPhotoIndex={uploadingPhotoIndex}
-                            setCameraModalConfig={setCameraModalConfig}
-                            handlePhotoUpload={handlePhotoUpload}
-                            handleRemovePhoto={handleRemovePhoto}
-                            setLightboxPhoto={setLightboxPhoto}
-                            staffCustomTemplates={staffCustomTemplates}
-                            saveStaffTemplates={saveStaffTemplates}
-                            handleResetToDefaultTemplates={handleResetToDefaultTemplates}
-                            newTemplateText={newTemplateText}
-                            setNewTemplateText={setNewTemplateText}
-                            newTemplateCategory={newTemplateCategory}
-                            setNewTemplateCategory={setNewTemplateCategory}
-                            isAddingTemplate={isAddingTemplate}
-                            setIsAddingTemplate={setIsAddingTemplate}
-                            handleAddCustomTemplate={handleAddCustomTemplate}
-                            editingTemplateId={editingTemplateId}
-                            setEditingTemplateId={setEditingTemplateId}
-                            editingTemplateText={editingTemplateText}
-                            setEditingTemplateText={setEditingTemplateText}
-                            handleSaveEditTemplate={handleSaveEditTemplate}
-                            handleDeleteCustomTemplate={handleDeleteCustomTemplate}
-                            showTemplateAccordion={showTemplateAccordion}
-                            setShowTemplateAccordion={setShowTemplateAccordion}
-                            showAllTemplates={showAllTemplates}
-                            setShowAllTemplates={setShowAllTemplates}
-                            showMissedDates={showMissedDates}
-                            setShowMissedDates={setShowMissedDates}
-                            mobileSessionTab={mobileSessionTab}
-                            setMobileSessionTab={setMobileSessionTab}
-                            assignments={assignments}
-                            convertTaskToReport={convertTaskToReport}
-                            plans={plans}
-                            userProjects={userProjects}
-                            userWeeklyPlans={userWeeklyPlans}
-                            convertPlanItemToReport={convertPlanItemToReport}
-                            standaloneInProgress={standaloneInProgress}
-                            convertStandaloneToReport={convertStandaloneToReport}
-                            yesterdayTomorrowPlans={yesterdayTomorrowPlans}
-                            convertYesterdayPlanToReport={convertYesterdayPlanToReport}
-                            applyRoutine={applyRoutine}
-                        />
+                    {/* TAB: RIWAYAT LAPORAN SAYA (EDIT ONLY, TIDAK BISA TAMBAH BARU) */}
+                    {activeTab === 'riwayat-laporan' && (
+                        <TabErrorBoundary>
+                            <ReportHistoryTab />
+                        </TabErrorBoundary>
                     )}
 
                     {/* TAB: MATRIKS KEDISIPLINAN BULANAN */}
@@ -2553,6 +2690,26 @@ const LaporanStaff = () => {
                             onImportPlanItemToReport={convertPlanItemToReport}
                             saving={saving}
                         />
+                    )}
+
+                    {/* TAB: PROYEK TAHUNAN */}
+                    {activeTab === 'proyek-tahunan' && (
+                        <TabErrorBoundary>
+                            <AnnualProjectsTab key={`proj-${devClockVersion}`} user={user} staffList={staffList} />
+                        </TabErrorBoundary>
+                    )}
+
+                    {/* TAB: NON PROYEK (RUTIN & INSIDENTIL) */}
+                    {activeTab === 'non-proyek' && (
+                        <TabErrorBoundary>
+                            <NonProjectWeeklyTab
+                                key={`nonproj-${devClockVersion}`}
+                                user={user}
+                                isKabid={isKabid}
+                                setLightboxPhoto={setLightboxPhoto}
+                                effectiveDate={devClock?.active ? devClock.effectiveDate : null}
+                            />
+                        </TabErrorBoundary>
                     )}
 
                     {/* TAB: SETORAN HAFALAN */}

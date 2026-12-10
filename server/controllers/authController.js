@@ -398,7 +398,7 @@ exports.getDevRoles = async (req, res) => {
                 defaultName: 'Ravi Kurnia (Kabid Sarana)',
                 icon: '👑',
                 color: 'violet',
-                description: 'Approval, Penugasan, Rencana Kerja, Review PPP'
+                description: 'Approval, Penugasan, Rencana Kerja, Review Laporan'
             },
             {
                 key: 'TEKNISI',
@@ -408,7 +408,7 @@ exports.getDevRoles = async (req, res) => {
                 defaultName: 'Staff Teknisi (Listrik/AC)',
                 icon: '🛠️',
                 color: 'amber',
-                description: 'Laporan Harian (PPP), Service AC & Listrik, Pengerjaan SPK'
+                description: 'Laporan Harian, Service AC & Listrik, Pengerjaan SPK'
             },
             {
                 key: 'ADMIN_ASET',
@@ -498,7 +498,7 @@ exports.devLogin = async (req, res) => {
         return res.status(403).json({ error: 'Akses ditolak: Fitur ini hanya diizinkan di localhost / development.' });
     }
     try {
-        const { userId, role, position, name, username } = req.body;
+        const { userId, role, position, name, username, overridePosition } = req.body;
         let user = null;
 
         if (userId) {
@@ -538,6 +538,12 @@ exports.devLogin = async (req, res) => {
                 position: position || 'Developer Test',
                 unitId: 1,
                 unit: { id: 1, name: 'Unit Pengembangan Dev' }
+            };
+        } else if (overridePosition && position) {
+            user = {
+                ...user,
+                ...(role ? { role } : {}),
+                position: String(position).trim()
             };
         }
 

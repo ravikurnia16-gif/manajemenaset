@@ -2317,13 +2317,13 @@ exports.sendDailyPersonnelSummary = async (req = null, res = null) => {
         }
 
         const dateStr = today.toDate().toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
-        let msg = `📊 *RANGKUMAN LAPORAN HARIAN STAF (METODE PPP)*\n` +
+        let msg = `📊 *RANGKUMAN LAPORAN HARIAN STAF*\n` +
             `📅 *Tanggal* : ${dateStr}\n\n` +
             summaryText +
             `_Silakan cek detail lengkapnya di aplikasi Manajemen Aset._`;
 
         await whatsappService.sendMessage(kabid.phone, msg);
-        console.log('[Personnel] Daily Summary (Metode PPP) sent to Kabid.');
+        console.log('[Personnel] Daily Summary sent to Kabid.');
 
         // Push Notification to Kabid
         await sendPushToKabid(

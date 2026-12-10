@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { deleteFile } = require('../services/minioService');
+const { getAnnualRuleConfig, resolveAnnualPeriodWindow, buildStaffProgress } = require('../services/annualRuleService');
 
 let tableEnsured = false;
 const ensureTableExists = async () => {
@@ -155,27 +156,44 @@ exports.getKajianStats = async (req, res) => {
         const where = {};
         if (!isManager) {
             where.userId = currentUser.id;
-        } else if (userId && userId !== 'ALL') {
-            where.userId = parseInt(userId);
         }
 
-        const allRecords = await prisma.kehadiranKajian.findMany({
-            where,
-            select: {
-                id: true,
-                userId: true,
-                date: true,
-                speaker: true,
-                location: true,
-                photoUrl: true
-            }
-        });
+        const [allRecords, ruleConfig] = await Promise.all([
+            prisma.kehadiranKajian.findMany({
+                where,
+                select: {
+                    id: true,
+                    userId: true,
+                    date: true,
+                    speaker: true,
+                    location: true,
+                    photoUrl: true,
+                    user: { select: { id: true, name: true, username: true, position: true } }
+                }
+            }),
+            getAnnualRuleConfig()
+        ]);
+
+        const periodWindow = resolveAnnualPeriodWindow(ruleConfig, new Date());
+        const annualGoal = buildStaffProgress(
+            allRecords,
+            'date',
+            ruleConfig.annualKajianTarget,
+            periodWindow,
+            currentUser.id,
+            userId,
+            isManager
+        );
+
+        const scopedRecords = (isManager && userId && userId !== 'ALL')
+            ? allRecords.filter(r => r.userId === parseInt(userId, 10))
+            : allRecords;
 
         const now = new Date();
         const curMonth = now.getMonth();
         const curYear = now.getFullYear();
 
-        const totalKajian = allRecords.length;
+        const totalKajian = scopedRecords.length;
         let thisMonthCount = 0;
         let thisYearCount = 0;
         let withPhotoCount = 0;
@@ -184,7 +202,7 @@ exports.getKajianStats = async (req, res) => {
         const speakerSet = new Set();
         const participantSet = new Set();
 
-        allRecords.forEach(r => {
+        scopedRecords.forEach(r => {
             const d = new Date(r.date);
             if (d.getFullYear() === curYear) {
                 thisYearCount++;
@@ -213,7 +231,9 @@ exports.getKajianStats = async (req, res) => {
                 withPhotoCount,
                 uniqueLocations: locationSet.size,
                 uniqueSpeakers: speakerSet.size,
-                uniqueParticipants: participantSet.size
+                uniqueParticipants: participantSet.size,
+                annualGoal,
+                ruleConfig
             }
         });
     } catch (error) {

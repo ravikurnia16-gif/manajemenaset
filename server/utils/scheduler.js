@@ -22,7 +22,7 @@ const {
 } = require('../controllers/maintenanceController');
 const { checkBusBookingNotifications, checkUnpaidBusInvoices, checkUnassignedBusDriverReminders } = require('../controllers/busBookingController');
 const { checkInvoiceDueDates } = require('../controllers/officeDocumentController');
-const { sendReportReminders, notifyKabidInactiveStaff } = require('../controllers/laporanController');
+const { sendWeeklySaranaReminders, notifyKabidWeeklyRecap } = require('../services/weeklySaranaService');
 const { checkPendingWorkshopOrders } = require('../controllers/workshopController');
 const checklistController = require('../controllers/vehicleChecklistController');
 const { runScheduledAmbulanceSync } = require('../services/ambulanceSyncService');
@@ -97,30 +97,29 @@ const initScheduler = () => {
         */
 
         // ----------------------------------------------------
-        // 0.5 REPORT & WORK PLAN REMINDERS (Sore Hari: 16:30 & 19:00 - Hari Kerja)
-        // Mengingatkan pengisian Laporan Harian (Metode PPP) & Rencana Kerja Besok/Pekan Depan.
-        // Pengingat sesi pagi (13:30) telah ditiadakan.
-        // Pemberitahuan tidak dikirimkan pada hari Sabtu, Ahad, dan libur nasional.
+        // 0.5 WEEKLY SARANA REPORT REMINDERS (Jumat pukul 10:00 WIB - Diisi sebelum 11:00 WIB)
+        // Mengingatkan staf/PIC yang belum memiliki update pekanan sama sekali di pekan berjalan.
+        // Laporan harian tidak lagi diwajibkan (opsional).
         // ----------------------------------------------------
-        if ((hour === 16 && minute === 30) || (hour === 19 && minute === 0)) {
-            console.log('[Scheduler] Executing Afternoon Report & Work Plan Reminders at 16:30 / 19:00...');
+        if (day === 5 && hour === 10 && minute === 0) {
+            console.log('[Scheduler] Executing Weekly Sarana Report Reminders (Friday 10:00 WIB)...');
             try {
-                await sendReportReminders();
+                await sendWeeklySaranaReminders();
             } catch (err) {
-                console.error('[Scheduler] Error in Report Reminders:', err);
+                console.error('[Scheduler] Error in Weekly Sarana Reminders:', err);
             }
         }
 
         // ----------------------------------------------------
-        // 0.6 KABID INACTIVITY ALERT (Monday - Friday at 16:30)
-        // Check who missed reports for 2 consecutive working days
+        // 0.6 KABID WEEKLY RECAP (Jumat pukul 11:05 WIB)
+        // Mengirim ringkasan staf yang sudah & belum mengisi sebelum deadline 11:00 WIB.
         // ----------------------------------------------------
-        if (day >= 1 && day <= 5 && hour === 16 && minute === 30) {
-            console.log('[Scheduler] Executing 2-Day Inactivity Alert to Kabid at 16:30...');
+        if (day === 5 && hour === 11 && minute === 5) {
+            console.log('[Scheduler] Executing Kabid Weekly Recap (Friday 11:05 WIB)...');
             try {
-                await notifyKabidInactiveStaff();
+                await notifyKabidWeeklyRecap();
             } catch (err) {
-                console.error('[Scheduler] Error in Kabid Inactivity Alert:', err);
+                console.error('[Scheduler] Error in Kabid Weekly Recap:', err);
             }
         }
 
@@ -287,7 +286,7 @@ const initScheduler = () => {
 
                 // Specific Personnel Reminders
                 if (hour === 8) await checkPlanDeadlines();
-                if (hour === 20) await sendDailyPersonnelSummary();
+                // Daily report notification disabled — weekly reminder runs Friday 10:00 WIB via sendWeeklySaranaReminders()
             } catch (err) {
                 console.error('[Scheduler] Error in Overdue Reminders:', err);
             }

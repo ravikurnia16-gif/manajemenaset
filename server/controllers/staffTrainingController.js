@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { deleteFile } = require('../services/minioService');
+const { getAnnualRuleConfig, resolveAnnualPeriodWindow, buildStaffProgress } = require('../services/annualRuleService');
 
 let tableEnsured = false;
 const ensureTableExists = async () => {
@@ -149,21 +150,38 @@ exports.getTrainingStats = async (req, res) => {
         const currentUser = req.user;
         const isKabid = currentUser.role === 'KABID_SARPRAS' ||
             currentUser.role === 'SUPER_ADMIN' ||
+            currentUser.role === 'ADMIN_ASET' ||
             (currentUser.position || '').toLowerCase().includes('kepala bidang');
 
+        const { userId } = req.query;
         const where = isKabid ? {} : { userId: currentUser.id };
 
-        const allRecords = await prisma.staffTraining.findMany({
-            where,
-            select: {
-                id: true,
-                userId: true,
-                method: true,
-                scheduleDate: true,
-                fileSize: true,
-                moduleUrl: true
-            }
-        });
+        const [allRecords, ruleConfig] = await Promise.all([
+            prisma.staffTraining.findMany({
+                where,
+                select: {
+                    id: true,
+                    userId: true,
+                    method: true,
+                    scheduleDate: true,
+                    fileSize: true,
+                    moduleUrl: true,
+                    user: { select: { id: true, name: true, username: true, position: true } }
+                }
+            }),
+            getAnnualRuleConfig()
+        ]);
+
+        const periodWindow = resolveAnnualPeriodWindow(ruleConfig, new Date());
+        const annualGoal = buildStaffProgress(
+            allRecords,
+            'scheduleDate',
+            ruleConfig.annualTrainingTarget,
+            periodWindow,
+            currentUser.id,
+            userId,
+            isKabid
+        );
 
         const totalTrainings = allRecords.length;
         const uniqueParticipants = new Set(allRecords.map(r => r.userId)).size;
@@ -196,7 +214,9 @@ exports.getTrainingStats = async (req, res) => {
                 onlineCount,
                 offlineCount,
                 hybridCount,
-                withModuleCount
+                withModuleCount,
+                annualGoal,
+                ruleConfig
             }
         });
     } catch (error) {

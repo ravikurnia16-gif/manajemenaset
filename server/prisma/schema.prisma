@@ -479,6 +479,12 @@ model Setting {
   workshopPicKayu             String?  // Nama Penanggung Jawab Workshop Kayu
   workshopPicBesi             String?  // Nama Penanggung Jawab Workshop Besi
   vehicleOdometerDigitsSynced Boolean  @default(false) // Sinkronisasi 1x digit odometer (Motor 5, Mobil 6)
+  annualTrainingTarget        Int      @default(8)     // Wajib pelatihan per staff per tahun
+  annualKajianTarget          Int      @default(48)    // Wajib kehadiran kajian per staff per tahun
+  annualPeriodStartMonth      Int      @default(6)     // Bulan mulai periode (6 = Juni)
+  annualPeriodStartDay        Int      @default(26)    // Tanggal mulai periode (26)
+  annualPeriodEndMonth        Int      @default(6)     // Bulan akhir periode (6 = Juni)
+  annualPeriodEndDay          Int      @default(25)    // Tanggal akhir periode (25)
   updatedAt                   DateTime @updatedAt
 }
 
@@ -552,6 +558,7 @@ model Procurement {
   offers   VendorOffer[]
   progress ProcurementProgress[]
   workshopOrders WorkshopOrder[]
+  sopAudit       ProcurementSopAudit?
 
   isDirectOrder Boolean @default(false)
 
@@ -2777,6 +2784,311 @@ model AmbulanceSyncState {
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 }
+
+model SaranaAnnualProject {
+  id               Int                 @id @default(autoincrement())
+  name             String
+  target           String              @db.Text
+  targetFinishDate DateTime?
+  status           String              @default("ON_PROGRESS") // ON_PROGRESS | SELESAI | DITUNDA
+  createdById      Int?
+  createdByName    String?
+  steps            SaranaProjectStep[]
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@index([status])
+}
+
+model SaranaProjectStep {
+  id                  Int                    @id @default(autoincrement())
+  projectId           Int
+  project             SaranaAnnualProject    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  stepOrder           Int                    @default(1)
+  title               String
+  picUserId           Int?
+  picName             String?
+  estimatedFinishDate DateTime?
+  weightPercent       Int                    @default(0) // Bobot kontribusi (%) terhadap proyek
+  progressPercent     Int                    @default(0) // 0 - 100 (auto-averaged/weighted if subSteps exist)
+  lastActivityNote    String?                @db.Text
+  status              String                 @default("ON_PROGRESS") // BELUM_MULAI | ON_PROGRESS | SELESAI | DITUNDA
+  subSteps            SaranaProjectSubStep[]
+  logs                SaranaProjectStepLog[]
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@index([projectId])
+  @@index([picUserId])
+}
+
+model SaranaProjectSubStep {
+  id                  Int                    @id @default(autoincrement())
+  stepId              Int
+  step                SaranaProjectStep      @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  subStepOrder        Int                    @default(1)
+  title               String
+  picUserId           Int?
+  picName             String?
+  estimatedFinishDate DateTime?
+  weightPercent       Int                    @default(0) // Bobot kontribusi (%) terhadap langkah induk
+  progressPercent     Int                    @default(0) // 0 - 100
+  lastActivityNote    String?                @db.Text
+  status              String                 @default("ON_PROGRESS") // BELUM_MULAI | ON_PROGRESS | SELESAI | DITUNDA
+  logs                SaranaProjectStepLog[]
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@index([stepId])
+  @@index([picUserId])
+}
+
+model SaranaProjectStepLog {
+  id              Int                   @id @default(autoincrement())
+  stepId          Int
+  step            SaranaProjectStep     @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  subStepId       Int?
+  subStep         SaranaProjectSubStep? @relation(fields: [subStepId], references: [id], onDelete: Cascade)
+  userId          Int?
+  userName        String?
+  periodStart     String                // YYYY-MM-DD
+  periodEnd       String                // YYYY-MM-DD
+  progressPercent Int                   @default(0)
+  activityNote    String?               @db.Text
+  status          String                @default("ON_PROGRESS")
+  createdAt       DateTime              @default(now())
+
+  @@index([stepId])
+  @@index([subStepId])
+  @@index([periodStart, periodEnd])
+}
+
+model SaranaRoutineTemplate {
+  id                Int                     @id @default(autoincrement())
+  title             String
+  targetDescription String                  @db.Text
+  frequency         String                  @default("MINGGUAN") // HARIAN | MINGGUAN | BULANAN | TRIWULAN | TAHUNAN
+  metricType        String                  @default("JUMLAH")   // JUMLAH | SUDAH_BELUM | PERSENTASE | SLA_WAKTU | KONDISI
+  metricTarget      String?
+  approvalStatus    String                  @default("PENDING_ACC") // PENDING_ACC | APPROVED | REJECTED
+  rejectionNote     String?                 @db.Text
+  createdById       Int?
+  createdByName     String?
+  approvedById      Int?
+  approvedByName    String?
+  approvedAt        DateTime?
+  activities        SaranaRoutineActivity[]
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  @@index([approvalStatus])
+  @@index([frequency])
+}
+
+model SaranaRoutineActivity {
+  id                Int                    @id @default(autoincrement())
+  templateId        Int?
+  template          SaranaRoutineTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  title             String
+  targetDescription String                 @db.Text
+  frequency         String                 @default("MINGGUAN") // HARIAN | MINGGUAN | BULANAN | TRIWULAN | TAHUNAN
+  metricType        String                 @default("JUMLAH")   // JUMLAH | SUDAH_BELUM | PERSENTASE | SLA_WAKTU | KONDISI
+  metricValue       String?
+  metricTarget      String?
+  status            String                 @default("ON_PROGRESS") // ON_PROGRESS | SELESAI | BELUM
+  notes             String?                @db.Text
+  photoUrl          String?                @db.VarChar(500)
+  entryDate         String?                // YYYY-MM-DD (khusus catatan harian untuk akumulasi pekanan)
+  periodStart       String                 // YYYY-MM-DD
+  periodEnd         String                 // YYYY-MM-DD
+  createdById       Int?
+  createdByName     String?
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+
+  @@index([periodStart, periodEnd])
+  @@index([templateId])
+  @@index([createdById])
+}
+
+model SaranaWeeklyObstacle {
+  id            Int      @id @default(autoincrement())
+  obstacle      String   @db.Text
+  impact        String?  @db.Text
+  actionTaken   String?  @db.Text
+  supportNeeded String?  @db.Text
+  status        String   @default("OPEN") // OPEN | RESOLVED
+  periodStart   String   // YYYY-MM-DD
+  periodEnd     String   // YYYY-MM-DD
+  createdById   Int?
+  createdByName String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([periodStart, periodEnd])
+  @@index([createdById])
+}
+
+model SaranaNextWeekPlan {
+  id              Int      @id @default(autoincrement())
+  category        String   @default("Non Proyek") // Proyek | Non Proyek
+  activityName    String
+  target          String   @db.Text
+  estimatedFinish String?
+  periodStart     String   // YYYY-MM-DD
+  periodEnd       String   // YYYY-MM-DD
+  createdById     Int?
+  createdByName   String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([periodStart, periodEnd])
+  @@index([createdById])
+}
+
+model SaranaIncidentalActivity {
+  id              Int      @id @default(autoincrement())
+  requestSource   String   @default("KEJADIAN_LAPANGAN") // TIKET_UNIT | KEPALA_BIDANG | PENGURUS | KEJADIAN_LAPANGAN | LAINNYA
+  summary         String   @db.Text
+  priority        String   @default("PENTING") // MENDESAK | PENTING | BIASA
+  status          String   @default("BARU")    // BARU | DIPROSES | SELESAI | MENUNGGU_KEPUTUSAN
+  progressPercent Int      @default(0)
+  notes           String?  @db.Text
+  photoUrl        String?  @db.VarChar(500)
+  periodStart     String   // YYYY-MM-DD
+  periodEnd       String   // YYYY-MM-DD
+  createdById     Int?
+  createdByName   String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([periodStart, periodEnd])
+  @@index([createdById])
+  @@index([status])
+}
+
+model SaranaWeeklyReport {
+  id                       Int       @id @default(autoincrement())
+  title                    String    @default("LAPORAN PEKANAN BIDANG SARANA")
+  periodStart              String    // YYYY-MM-DD
+  periodEnd                String    // YYYY-MM-DD
+  status                   String    @default("DRAFT") // DRAFT | FINAL
+  annualProjectsJson       Json?
+  routineActivitiesJson    Json?
+  incidentalActivitiesJson Json?
+  obstaclesJson            Json?
+  nextWeekTargetsJson      Json?
+  decisionsNeededJson      Json?
+  createdById              Int?
+  createdByName            String?
+  finalizedAt              DateTime?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+
+  @@unique([periodStart, periodEnd])
+  @@index([status])
+}
+
+// ==========================================
+// PENGADAAN ASET TERINTEGRASI SIKAD KEUANGAN
+// (Terpisah dari model Procurement lama)
+// ==========================================
+
+model SikadProcurement {
+  id                Int                    @id @default(autoincrement())
+  sikadId           String                 @unique // ID unik pengajuan dari SIKAD Keuangan
+  sikadCode         String?                // Nomor surat / kode pengajuan SIKAD
+  title             String
+  type              String                 @default("ASSET") // ASSET | NON_ASSET
+  status            String                 @default("MASUK_DARI_SIKAD") // MASUK_DARI_SIKAD | PENCARIAN_VENDOR | MENUNGGU_ACC_NOTA_SIKAD | SIAP_FINALISASI_ASET | SELESAI_TERCATAT | DIBATALKAN
+  requesterNiy      String                 // NIY pemohon untuk pencocokan User.nip
+  requesterUserId   Int?                   // Resolved User.id di SIMAS
+  requesterName     String?
+  requesterPhone    String?
+  unitId            Int?                   // Resolved Unit.id di SIMAS
+  unitName          String?
+  notes             String?                @db.Text
+  sikadApprovedBy   String?
+  sikadApprovedAt   DateTime?
+  purchasedAt       DateTime?
+  purchasedByName   String?
+  purchaseNote      String?                @db.Text
+  financeApprovedBy String?
+  financeApprovedAt DateTime?
+  purchaseDate      DateTime?
+  invoiceUrl        String?                @db.Text
+  finalizedAt       DateTime?
+  finalizedByName   String?
+  rawPayload        Json?
+  items             SikadProcurementItem[]
+  logs              SikadProcurementLog[]
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+
+  @@index([status])
+  @@index([requesterNiy])
+  @@index([requesterUserId])
+  @@index([unitId])
+}
+
+model SikadProcurementItem {
+  id                Int              @id @default(autoincrement())
+  procurementId     Int
+  procurement       SikadProcurement @relation(fields: [procurementId], references: [id], onDelete: Cascade)
+  sikadItemId       String?
+  name              String
+  spec              String?          @db.Text
+  qty               Int              @default(1)
+  unit              String           @default("unit")
+  estPrice          Float            @default(0)
+  fundingSource     String           @default("Yayasan")
+  notes             String?          @db.Text
+  comparisonVendors Json?            // [{ vendorName, price, notes, isWinner }]
+  vendorId          Int?
+  vendorName        String?
+  brand             String?
+  finalPrice        Float?
+  finalizedQty      Int              @default(0)
+  createdAssetIds   Json?            // [assetId1, assetId2, ...]
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  @@index([procurementId])
+}
+
+model SikadProcurementLog {
+  id            Int              @id @default(autoincrement())
+  procurementId Int
+  procurement   SikadProcurement @relation(fields: [procurementId], references: [id], onDelete: Cascade)
+  stage         String
+  actorName     String?
+  source        String           @default("SIMAS") // SIKAD | SIMAS
+  message       String           @db.Text
+  createdAt     DateTime         @default(now())
+
+  @@index([procurementId])
+}
+
+// ==========================================
+// AUDIT SOP PENGADAAN (BULANAN YDEI)
+// ==========================================
+
+model ProcurementSopAudit {
+  id            Int         @id @default(autoincrement())
+  procurementId Int         @unique
+  procurement   Procurement @relation(fields: [procurementId], references: [id], onDelete: Cascade)
+  status        String      @default("PENDING") // PENDING | COMPLIANT | NON_COMPLIANT
+  violations    Json?       // Array of violation codes/labels
+  notes         String?     @db.Text
+  auditedById   Int?
+  auditedByName String?
+  auditedAt     DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([status])
+}
+
 
 
 

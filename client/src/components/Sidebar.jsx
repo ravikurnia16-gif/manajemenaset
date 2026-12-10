@@ -10,7 +10,7 @@ const Sidebar = ({ isOpen = true }) => {
 
     // State for collapsible menus
     const [openMenus, setOpenMenus] = useState({
-        assets: false,
+        assets: location.pathname.startsWith('/sikad-procurements') || location.pathname.startsWith('/procurements'),
         construction: false,
         vehicles: false,
         warehouse: false,
@@ -125,6 +125,13 @@ const Sidebar = ({ isOpen = true }) => {
                                      role === 'KABID_SARPRAS' || 
                                      role === 'SUPER_ADMIN';
     const isStaffSarpras = isGlobalAdmin || sarprasKeywords.some(kw => pos.includes(kw));
+    const canAccessSikadProcurement =
+        ['SUPER_ADMIN', 'KABID_SARPRAS', 'ADMIN_ASET', 'BIDANG_IT'].includes(role) ||
+        pos.includes('kepala bidang sarana') ||
+        pos.includes('kabid sarpras') ||
+        pos.includes('admin aset') ||
+        pos.includes('manajemen aset') ||
+        pos.includes('sarpras');
 
     const isWarehouseAdmin = ['SUPER_ADMIN', 'BIDANG_IT', 'ADMIN_ASET', 'KABID_SARPRAS', 'AUDITOR'].includes(user?.role);
     const isSuperAdmin = ['SUPER_ADMIN', 'KABID_SARPRAS'].includes(user?.role);
@@ -254,17 +261,19 @@ const Sidebar = ({ isOpen = true }) => {
                             <ClipboardCheck size={16} /> Audit Aset
                         </Link>
                         {isAdmin && (
-                            <>
-                                {/* <Link to="/rkb" className={subNavItemClass('/rkb')}>
-                                    <Calendar size={16} /> Perencanaan (RKB)
-                                </Link> */}
-                                <Link to="/procurements" className={subNavItemClass('/procurements')}>
-                                    <ShoppingCart size={16} /> Pengadaan
-                                </Link>
-                                <Link to="/vendors" className={subNavItemClass('/vendors')}>
-                                    <Users size={16} /> Data Vendor
-                                </Link>
-                            </>
+                            <Link to="/procurements" className={subNavItemClass('/procurements')}>
+                                <ShoppingCart size={16} /> Pengadaan
+                            </Link>
+                        )}
+                        {canAccessSikadProcurement && (
+                            <Link to="/sikad-procurements" className={subNavItemClass('/sikad-procurements')}>
+                                <Inbox size={16} className="text-indigo-400" /> Pengadaan (SIKAD)
+                            </Link>
+                        )}
+                        {isAdmin && (
+                            <Link to="/vendors" className={subNavItemClass('/vendors')}>
+                                <Users size={16} /> Data Vendor
+                            </Link>
                         )}
 
                         <Link to="/pemeliharaan" className={subNavItemClass('/pemeliharaan')}>

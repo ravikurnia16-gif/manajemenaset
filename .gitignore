@@ -11,6 +11,8 @@ client/dist/
 # File Rahasia & Database Lokal
 .env
 server/.env
+server/.env.local
+.local-db/
 server/bin/
 server/auto.crt
 server/auto.key

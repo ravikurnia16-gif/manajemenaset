@@ -17,7 +17,7 @@ const ROLE_PRESETS = [
         icon: '👑',
         badgeColor: 'bg-violet-100 text-violet-800 border-violet-200',
         activeRing: 'ring-violet-500 border-violet-400 bg-violet-50',
-        desc: 'Approval, Rencana Kerja, Penugasan & Review PPP'
+        desc: 'Approval, Rencana Kerja, Penugasan & Review Laporan'
     },
     {
         key: 'TEKNISI',
@@ -29,7 +29,7 @@ const ROLE_PRESETS = [
         icon: '🛠️',
         badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
         activeRing: 'ring-amber-500 border-amber-400 bg-amber-50',
-        desc: 'Laporan Harian (PPP), Service AC & Listrik, SPK'
+        desc: 'Laporan Harian, Service AC & Listrik, SPK'
     },
     {
         key: 'ADMIN_ASET',
@@ -81,6 +81,18 @@ const ROLE_PRESETS = [
     }
 ];
 
+const ADMIN_ASET_POSITIONS = [
+    'Staff Manajemen Aset',
+    'Staff Gudang dan Logistik',
+    'Staff Keuangan dan Administrasi',
+    'Staff Kendaraan',
+    'Staff Teknisi',
+    'Staff Teknisi Listrik dan AC',
+    'Staff Infrastruktur IT',
+    'Staff Desainer',
+    'Staff Sarana dan Prasarana'
+];
+
 export const isDevEnvironment = () => {
     if (typeof window === 'undefined') return false;
     const hostname = window.location.hostname;
@@ -104,6 +116,11 @@ const DevRoleSwitcher = () => {
     // Baca user aktif saat ini
     const currentUser = typeof window !== 'undefined' ? JSON.parse(localStorage.getItem('user') || '{}') : {};
     const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    const [adminAsetPosition, setAdminAsetPosition] = useState(
+        currentUser?.role === 'ADMIN_ASET' && currentUser?.position
+            ? currentUser.position
+            : ADMIN_ASET_POSITIONS[0]
+    );
 
     useEffect(() => {
         if (isLocal) {
@@ -129,7 +146,8 @@ const DevRoleSwitcher = () => {
             const payload = {
                 userId: target.matchedUser?.id || target.id || null,
                 role: target.role,
-                position: target.position,
+                position: target.key === 'ADMIN_ASET' ? adminAsetPosition : target.position,
+                overridePosition: Boolean(target.overridePosition || target.key === 'ADMIN_ASET'),
                 name: target.name || target.defaultName || target.fullName,
                 username: target.username || null
             };
@@ -247,12 +265,56 @@ const DevRoleSwitcher = () => {
                     </div>
 
                     {/* Info User Saat Ini */}
-                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-xs">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase">Aktif Saat Ini:</span>
-                        <span className="font-extrabold text-slate-800 truncate max-w-[180px] flex items-center gap-1">
-                            <span>{activePreset?.icon || '👤'}</span>
-                            <span className="truncate">{currentUser?.name || currentUser?.role || 'Guest'}</span>
-                        </span>
+                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-100 space-y-1 text-xs">
+                        <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase">Aktif Saat Ini:</span>
+                            <span className="font-extrabold text-slate-800 truncate max-w-[180px] flex items-center gap-1">
+                                <span>{activePreset?.icon || '👤'}</span>
+                                <span className="truncate">{currentUser?.name || currentUser?.role || 'Guest'}</span>
+                            </span>
+                        </div>
+                        {currentUser?.position && (
+                            <div className="flex items-center justify-between text-[10px]">
+                                <span className="font-bold text-slate-400 uppercase">Position:</span>
+                                <span className="font-bold text-indigo-700 truncate max-w-[190px]">{currentUser.position}</span>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Pilihan Position untuk Role ADMIN_ASET (Localhost) */}
+                    <div className="px-3 py-2 bg-blue-50/70 border-b border-blue-100 space-y-1.5">
+                        <label className="block text-[10px] font-black text-blue-800 uppercase tracking-wide">
+                            Position Role ADMIN_ASET (Localhost)
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                            <select
+                                value={adminAsetPosition}
+                                onChange={(e) => setAdminAsetPosition(e.target.value)}
+                                className="flex-1 min-w-0 px-2 py-1 bg-white border border-blue-200 rounded-lg text-[11px] font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-blue-400"
+                            >
+                                {ADMIN_ASET_POSITIONS.map((pos) => (
+                                    <option key={pos} value={pos}>
+                                        {pos}
+                                    </option>
+                                ))}
+                            </select>
+                            <button
+                                type="button"
+                                disabled={switching}
+                                onClick={() =>
+                                    handleSwitchRole({
+                                        key: 'ADMIN_ASET',
+                                        role: 'ADMIN_ASET',
+                                        position: adminAsetPosition,
+                                        overridePosition: true,
+                                        defaultName: 'Admin Sarana & Aset'
+                                    })
+                                }
+                                className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                            >
+                                Pakai
+                            </button>
+                        </div>
                     </div>
 
                     {/* Tab Selector */}

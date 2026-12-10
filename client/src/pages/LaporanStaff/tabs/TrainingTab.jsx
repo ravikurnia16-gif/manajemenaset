@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import api from '../../../lib/axios';
+import AnnualTargetRuleBanner from '../../../components/AnnualTargetRuleBanner';
 
 const isImageFile = (urlOrName) => /\.(jpg|jpeg|png|webp)($|\?)/i.test(urlOrName || '');
 const isPptOrDoc = (urlOrName) => /\.(ppt|pptx|doc|docx|xls|xlsx)($|\?)/i.test(urlOrName || '');
@@ -167,7 +168,11 @@ export default function TrainingTab({ isKabid, user, staffList = [] }) {
     // Fetch Stats
     const fetchStats = async () => {
         try {
-            const res = await api.get('/personnel/trainings/stats');
+            const params = {};
+            if (canManageAll && selectedStaffFilter !== 'ALL') {
+                params.userId = selectedStaffFilter;
+            }
+            const res = await api.get('/personnel/trainings/stats', { params });
             if (res.data?.success && res.data?.stats) {
                 setStats(res.data.stats);
             }
@@ -431,6 +436,22 @@ export default function TrainingTab({ isKabid, user, staffList = [] }) {
             )}
 
             {/* Header & Stats Banner */}
+            <AnnualTargetRuleBanner
+                mode="training"
+                annualGoal={stats.annualGoal}
+                ruleConfig={stats.ruleConfig}
+                canEditRule={canManageAll}
+                canViewTeamProgress={canManageAll}
+                onApplyPeriodFilter={(s, e) => {
+                    setFilterStartDate(s);
+                    setFilterEndDate(e);
+                }}
+                onRuleUpdated={() => {
+                    fetchStats();
+                    showToast('Standar target pelatihan & periode diperbarui.');
+                }}
+            />
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-gradient-to-br from-amber-600 to-orange-700 p-5 rounded-3xl text-white shadow-lg shadow-amber-500/20 relative overflow-hidden">
                     <div className="absolute -right-3 -bottom-3 opacity-15">

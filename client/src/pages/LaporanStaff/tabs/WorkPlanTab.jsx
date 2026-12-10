@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
     Target, Calendar, CheckCircle2, Clock, Plus, Trash2, Edit3, 
     User, Sparkles, Filter, Search, ChevronDown, ChevronUp, 
@@ -103,6 +103,134 @@ export default function WorkPlanTab({
     const [filterPlanType, setFilterPlanType] = useState('ALL'); // 'ALL' | 'WEEKLY' | 'PROJECT'
     const [selectedStaffFilter, setSelectedStaffFilter] = useState('ALL');
     const [showProjectPicker, setShowProjectPicker] = useState(false);
+
+    // Auto-pulled plans from Proyek Tahunan & Non Proyek + multi-row state for adding multiple plans
+    const [autoSourcePlans, setAutoSourcePlans] = useState([]);
+    const [projectPickOptions, setProjectPickOptions] = useState([]);
+    const [routinePickOptions, setRoutinePickOptions] = useState([]);
+    const [incidentalPickOptions, setIncidentalPickOptions] = useState([]);
+    const [loadingAutoSources, setLoadingAutoSources] = useState(false);
+    const [multiPlanRows, setMultiPlanRows] = useState([]);
+
+    useEffect(() => {
+        let mounted = true;
+        const loadAutoSources = async () => {
+            setLoadingAutoSources(true);
+            try {
+                const [projRes, nonProjRes] = await Promise.all([
+                    api.get('/weekly-sarana/projects').catch(() => ({ data: { projects: [] } })),
+                    api.get('/weekly-sarana/non-project').catch(() => ({ data: {} }))
+                ]);
+                if (!mounted) return;
+                const rows = [];
+                const projs = projRes.data?.projects || [];
+                projs.forEach((p) => {
+                    const unfinished = (p.steps || []).filter((s) => (s.progressPercent || 0) < 100 && s.status !== 'SELESAI');
+                    if (unfinished.length > 0) {
+                        const st = unfinished[0];
+                        const subs = (st.subSteps || []).filter((sub) => (sub.progressPercent || 0) < 100 && sub.status !== 'SELESAI');
+                        const targetObj = subs.length > 0 ? subs[0] : st;
+                        const estDate = targetObj.estimatedFinishDate || st.estimatedFinishDate || p.targetFinishDate;
+                        rows.push({
+                            category: 'Proyek',
+                            activityName: p.name,
+                            target: subs.length > 0 ? `${st.title} — ${targetObj.title}` : st.title,
+                            estimatedFinish: estDate ? dayjs(estDate).format('DD MMM YYYY') : 'Belum ditetapkan'
+                        });
+                    }
+                });
+                const routines = nonProjRes.data?.routines || [];
+                routines.forEach((r) => {
+                    if (r.frequency === 'HARIAN' || r.frequency === 'MINGGUAN' || r.status !== 'SELESAI') {
+                        rows.push({
+                            category: 'Non Proyek (Rutin)',
+                            activityName: r.title,
+                            target: r.targetDescription || r.title,
+                            estimatedFinish: r.frequency === 'HARIAN' ? 'Sepanjang hari' : 'Pekan depan'
+                        });
+                    }
+                });
+                const incidentals = nonProjRes.data?.incidentals || [];
+                incidentals.forEach((inc) => {
+                    if (inc.status !== 'SELESAI') {
+                        rows.push({
+                            category: 'Non Proyek (Insidentil)',
+                            activityName: inc.summary,
+                            target: `Tindak lanjut (${inc.requestSource || 'Lapangan'})`,
+                            estimatedFinish: inc.status === 'MENUNGGU_KEPUTUSAN' ? 'Menunggu keputusan' : 'Pekan depan'
+                        });
+                    }
+                });
+                setAutoSourcePlans(rows);
+
+                const pOpts = [];
+                projs.forEach((p) => {
+                    const steps = p.steps || [];
+                    if (steps.length === 0) {
+                        pOpts.push({
+                            key: `proj-${p.id}`,
+                            label: p.name,
+                            title: p.name,
+                            target: p.target || p.name,
+                            endDate: p.targetFinishDate ? dayjs(p.targetFinishDate).format('YYYY-MM-DD') : ''
+                        });
+                    } else {
+                        steps.forEach((st) => {
+                            const subs = st.subSteps || [];
+                            if (subs.length === 0) {
+                                pOpts.push({
+                                    key: `step-${st.id}`,
+                                    label: `${p.name} — ${st.title}`,
+                                    title: p.name,
+                                    target: st.title,
+                                    endDate: (st.estimatedFinishDate || p.targetFinishDate)
+                                        ? dayjs(st.estimatedFinishDate || p.targetFinishDate).format('YYYY-MM-DD')
+                                        : ''
+                                });
+                            } else {
+                                subs.forEach((sub) => {
+                                    pOpts.push({
+                                        key: `sub-${sub.id}`,
+                                        label: `${p.name} — ${st.title} (${sub.title})`,
+                                        title: p.name,
+                                        target: `${st.title} — ${sub.title}`,
+                                        endDate: (sub.estimatedFinishDate || st.estimatedFinishDate || p.targetFinishDate)
+                                            ? dayjs(sub.estimatedFinishDate || st.estimatedFinishDate || p.targetFinishDate).format('YYYY-MM-DD')
+                                            : ''
+                                    });
+                                });
+                            }
+                        });
+                    }
+                });
+                setProjectPickOptions(pOpts);
+
+                const rTpls = (nonProjRes.data?.routineTemplates || [])
+                    .filter((t) => t.approvalStatus === 'APPROVED')
+                    .map((t) => ({
+                        key: `tpl-${t.id}`,
+                        label: `${t.title} (${t.frequency})`,
+                        title: t.title,
+                        target: t.targetDescription || (t.metricTarget ? `Target: ${t.metricTarget}` : t.title)
+                    }));
+                setRoutinePickOptions(rTpls);
+
+                const incOpts = (nonProjRes.data?.incidentals || [])
+                    .filter((inc) => inc.status !== 'SELESAI')
+                    .map((inc) => ({
+                        key: `inc-${inc.id}`,
+                        label: `${inc.summary} (${inc.priority || 'PENTING'})`,
+                        title: inc.summary,
+                        target: `Tindak lanjut segera (${inc.requestSource || 'Lapangan'})`
+                    }));
+                setIncidentalPickOptions(incOpts);
+            } finally {
+                if (mounted) setLoadingAutoSources(false);
+            }
+        };
+        loadAutoSources();
+        return () => { mounted = false; };
+    }, []);
 
     // Export Modal States
     const [showExportModal, setShowExportModal] = useState(false);
@@ -751,13 +879,16 @@ export default function WorkPlanTab({
         setEditingPlan(null);
         const nextWeekStart = dayjs().add(1, 'week').startOf('isoWeek').format('YYYY-MM-DD');
         const nextWeekEnd = dayjs().add(1, 'week').startOf('isoWeek').add(4, 'day').format('YYYY-MM-DD');
+        setMultiPlanRows([
+            { category: 'Non Proyek - Rutin', title: '', targetOutput: '', endDate: nextWeekEnd }
+        ]);
         setPlanForm({
             title: '',
             targetOutput: '',
             planType: 'WEEKLY',
             isProject: false,
             position: user.position || '',
-            category: getUserCategory(user.position, userDivision),
+            category: 'Non Proyek - Rutin',
             priority: 'SEDANG',
             startDate: nextWeekStart,
             endDate: nextWeekEnd,
@@ -849,30 +980,57 @@ export default function WorkPlanTab({
     // Submit Plan Form
     const onSubmitPlanForm = async (e) => {
         e.preventDefault();
+        if (!editingPlan) {
+            const validRows = multiPlanRows.filter((r) => r && r.title.trim());
+            if (validRows.length === 0) {
+                alert('Minimal isi 1 Nama Kegiatan rencana kerja.');
+                return;
+            }
+            const missingTarget = validRows.find((r) => !r.targetOutput?.trim() || !r.endDate);
+            if (missingTarget) {
+                alert(`Target dan Perkiraan Selesai wajib diisi untuk "${missingTarget.title}".`);
+                return;
+            }
+            const nextWeekStart = dayjs().add(1, 'week').startOf('isoWeek').format('YYYY-MM-DD');
+            let allOk = true;
+            for (const row of validRows) {
+                const ok = await handleCreateOrUpdatePlan({
+                    title: row.title.trim(),
+                    targetOutput: row.targetOutput.trim(),
+                    category: row.category || 'Non Proyek',
+                    planType: 'WEEKLY',
+                    isProject: false,
+                    position: user.position || '',
+                    priority: 'SEDANG',
+                    startDate: nextWeekStart,
+                    endDate: row.endDate,
+                    notes: '',
+                    items: []
+                });
+                if (!ok) allOk = false;
+            }
+            if (allOk) {
+                setShowFormModal(false);
+                setEditingPlan(null);
+            }
+            return;
+        }
+
         if (!planForm.title.trim()) {
-            alert('Judul rencana kerja wajib diisi');
+            alert('Nama kegiatan rencana kerja wajib diisi');
             return;
         }
         if (!planForm.endDate) {
-            alert('Tanggal estimasi selesai rencana kerja wajib diisi');
+            alert('Perkiraan selesai rencana kerja wajib diisi');
             return;
         }
 
-        // Validate items if any
-        const validItems = planForm.items.filter(i => i.activity.trim());
-        const hasDateBeyondDeadline = validItems.some(i => i.targetDate && dayjs(i.targetDate).isAfter(dayjs(planForm.endDate), 'day'));
-        if (hasDateBeyondDeadline) {
-            alert(`Terdapat langkah dengan tanggal estimasi yang melebihi batas estimasi selesai judul (${dayjs(planForm.endDate).format('DD/MM/YYYY')}). Mohon sesuaikan.`);
-            return;
-        }
-
-        const isProject = planForm.planType === 'PROJECT';
         const success = await handleCreateOrUpdatePlan({
             id: editingPlan?.id,
             ...planForm,
-            planType: planForm.planType || 'WEEKLY',
-            isProject,
-            items: validItems
+            planType: 'WEEKLY',
+            isProject: false,
+            items: []
         });
 
         if (success) {
@@ -1162,6 +1320,60 @@ export default function WorkPlanTab({
                         onChange={(e) => setSearchQuery(e.target.value)}
                         className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none focus:bg-white focus:border-violet-500 transition-all"
                     />
+                </div>
+            </div>
+
+            {/* RENCANA OTOMATIS DARI PROYEK & NON PROYEK */}
+            <div className="bg-white rounded-2xl border border-indigo-200/80 shadow-2xs overflow-hidden">
+                <div className="px-4 py-3 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between gap-2">
+                    <div>
+                        <h3 className="text-xs sm:text-sm font-black text-indigo-900">
+                            Rencana Kerja Otomatis dari Proyek &amp; Non Proyek ({autoSourcePlans.length})
+                        </h3>
+                        <p className="text-[11px] text-indigo-700">
+                            Diambil otomatis dari langkah Proyek Tahunan (&lt;100%) serta pekerjaan Rutin &amp; Insidentil yang masih berjalan.
+                        </p>
+                    </div>
+                </div>
+                <div className="p-3 sm:p-4">
+                    {loadingAutoSources ? (
+                        <div className="py-4 text-center text-xs text-slate-400">Memuat rencana dari Proyek &amp; Non Proyek...</div>
+                    ) : autoSourcePlans.length === 0 ? (
+                        <div className="py-4 text-center text-xs text-slate-400">Belum ada rencana lanjutan dari Proyek maupun Non Proyek.</div>
+                    ) : (
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-xs text-left border-collapse">
+                                <thead>
+                                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                                        <th className="p-2 w-10">No</th>
+                                        <th className="p-2 w-40">Jenis</th>
+                                        <th className="p-2">Nama Kegiatan</th>
+                                        <th className="p-2">Target</th>
+                                        <th className="p-2 w-36">Perkiraan Selesai</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                    {autoSourcePlans.map((row, idx) => (
+                                        <tr key={idx} className="hover:bg-slate-50/60">
+                                            <td className="p-2 font-mono text-slate-400">{idx + 1}</td>
+                                            <td className="p-2">
+                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                    row.category.startsWith('Proyek')
+                                                        ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                }`}>
+                                                    {row.category}
+                                                </span>
+                                            </td>
+                                            <td className="p-2 font-bold text-slate-800">{row.activityName}</td>
+                                            <td className="p-2 text-slate-600">{row.target}</td>
+                                            <td className="p-2 text-slate-700 font-medium">{row.estimatedFinish}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
                 </div>
             </div>
 
@@ -1771,335 +1983,226 @@ export default function WorkPlanTab({
                         </div>
 
                         <form onSubmit={onSubmitPlanForm} className="space-y-4">
-                            {/* Pilihan Tipe Rencana: Pekanan vs Project */}
-                            <div>
-                                <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                                    Tipe Perencanaan Kerja
-                                </label>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => setPlanForm({ ...planForm, planType: 'WEEKLY' })}
-                                        className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
-                                            planForm.planType !== 'PROJECT'
-                                                ? 'bg-violet-50/80 border-violet-400 ring-2 ring-violet-500/20 shadow-2xs'
-                                                : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-600'
-                                        }`}
-                                    >
-                                        <div className="flex items-center gap-1.5 mb-0.5">
-                                            <span className="text-xs font-black text-violet-700">📋 Rencana Pekanan</span>
-                                        </div>
-                                        <p className="text-[10px] text-slate-500 leading-tight">
-                                            Target mingguan operasional / disusun tiap Jumat
-                                        </p>
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        onClick={() => setPlanForm({ ...planForm, planType: 'PROJECT' })}
-                                        className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
-                                            planForm.planType === 'PROJECT'
-                                                ? 'bg-emerald-50/80 border-emerald-400 ring-2 ring-emerald-500/20 shadow-2xs'
-                                                : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-600'
-                                        }`}
-                                    >
-                                        <div className="flex items-center gap-1.5 mb-0.5">
-                                            <span className="text-xs font-black text-emerald-700">📁 Rencana Umum (Project)</span>
-                                        </div>
-                                        <p className="text-[10px] text-slate-500 leading-tight">
-                                            Master plan inisiatif besar ber-milestone bertahap
-                                        </p>
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* 1. Judul Rencana */}
-                            <div>
-                                <div className="flex items-center justify-between mb-1 gap-2">
-                                    <label className="text-xs font-bold text-slate-700">
-                                        1. Judul Rencana Kerja <span className="text-rose-500">*</span>
-                                    </label>
-                                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                            {!editingPlan ? (
+                                <div className="space-y-3">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-xs font-bold text-slate-600">
+                                            Tambahkan satu atau beberapa rencana kerja pekan depan:
+                                        </span>
                                         <button
                                             type="button"
-                                            disabled={loadingAiBreakdown || !planForm.title?.trim()}
-                                            onClick={handleAiActionPlanBreakdown}
-                                            className="px-2.5 py-1 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white shadow-xs rounded-xl text-[11px] font-black transition flex items-center gap-1 active:scale-95 cursor-pointer disabled:opacity-40"
-                                            title="Susun Target SMART dan rincian Action Plan bertahap secara otomatis dengan AI"
+                                            onClick={() => {
+                                                const nextWeekEnd = dayjs().add(1, 'week').startOf('isoWeek').add(4, 'day').format('YYYY-MM-DD');
+                                                setMultiPlanRows((prev) => [
+                                                    ...prev,
+                                                    { category: 'Non Proyek - Rutin', title: '', targetOutput: '', endDate: nextWeekEnd }
+                                                ]);
+                                            }}
+                                            className="px-3 py-1.5 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
                                         >
-                                            {loadingAiBreakdown ? (
-                                                <>
-                                                    <Loader2 size={11} className="animate-spin text-white" />
-                                                    <span>Menyusun SMART...</span>
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <Sparkles size={11} className="text-amber-300" />
-                                                    <span>Susun Action Plan SMART (AI)</span>
-                                                </>
-                                            )}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            disabled={polishingPlanTitle || !planForm.title?.trim()}
-                                            onClick={handlePolishPlanTitle}
-                                            className="px-2.5 py-1 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded-xl text-[11px] font-bold transition flex items-center gap-1 active:scale-95 cursor-pointer disabled:opacity-40"
-                                            title="Rapikan kalimat judul rencana kerja menggunakan standar bahasa formal"
-                                        >
-                                            {polishingPlanTitle ? (
-                                                <>
-                                                    <RotateCcw size={11} className="animate-spin text-violet-600" />
-                                                    <span>Merapikan...</span>
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <Sparkles size={11} className="text-violet-600" />
-                                                    <span>Rapikan Judul (AI)</span>
-                                                </>
-                                            )}
+                                            <Plus size={13} /> Tambah Rencana Lagi
                                         </button>
                                     </div>
-                                </div>
-                                <input
-                                    required
-                                    type="text"
-                                    placeholder="Contoh: Pemeliharaan Rutin Pompa Air Gedung B"
-                                    value={planForm.title}
-                                    onChange={(e) => setPlanForm({ ...planForm, title: e.target.value })}
-                                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:bg-white focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
-                                />
-                            </div>
 
-                            {/* Target Pencapaian (Output SMART / Wujud Hasil Akhir) */}
-                            <div className="space-y-1.5 p-3.5 bg-violet-50/70 border border-violet-200/80 rounded-2xl">
-                                <div className="flex items-center justify-between">
-                                    <label className="text-xs font-black text-violet-900 uppercase tracking-wider flex items-center gap-1.5">
-                                        <Target size={14} className="text-violet-600" /> Target Pencapaian (Output SMART / Wujud Hasil Akhir)
-                                    </label>
-                                    <span className="text-[10px] font-bold text-violet-700 bg-violet-100 px-2 py-0.5 rounded-full border border-violet-200">
-                                        Metode SMART
-                                    </span>
-                                </div>
-                                <input
-                                    type="text"
-                                    placeholder="Misal: 1 Dokumen SOP disahkan, 5 Ruangan AC dingin normal 20°C, Instalasi tuntas & aman K3..."
-                                    value={planForm.targetOutput || ''}
-                                    onChange={(e) => setPlanForm({ ...planForm, targetOutput: e.target.value })}
-                                    className="w-full px-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200 transition-all placeholder:text-slate-400 placeholder:font-normal"
-                                />
-                                <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                                    💡 <b>SMART Target:</b> Wujud fisik/dokumen yang spesifik dan terukur untuk memastikan rencana tuntas 100%. Bisa disusun otomatis dengan tombol <b>"Susun Action Plan SMART (AI)"</b> di atas.
-                                </p>
-                            </div>
-
-                            {/* Prioritas Rencana Kerja */}
-                            <div>
-                                <label className="text-xs font-bold text-slate-700 block mb-1.5">
-                                    Tingkat Prioritas Rencana
-                                </label>
-                                <div className="grid grid-cols-3 gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => setPlanForm({ ...planForm, priority: 'TINGGI' })}
-                                        className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border ${
-                                            planForm.priority === 'TINGGI'
-                                                ? 'bg-rose-50 border-rose-300 text-rose-700 shadow-2xs ring-1 ring-rose-200'
-                                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                                        }`}
-                                    >
-                                        <Flame size={13} className={planForm.priority === 'TINGGI' ? 'fill-rose-500 text-rose-500' : 'text-slate-400'} />
-                                        Tinggi (Mendesak)
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setPlanForm({ ...planForm, priority: 'SEDANG' })}
-                                        className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border ${
-                                            planForm.priority === 'SEDANG'
-                                                ? 'bg-amber-50 border-amber-300 text-amber-800 shadow-2xs ring-1 ring-amber-200'
-                                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                                        }`}
-                                    >
-                                        <Zap size={13} className={planForm.priority === 'SEDANG' ? 'text-amber-500' : 'text-slate-400'} />
-                                        Sedang (Standar)
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setPlanForm({ ...planForm, priority: 'RENDAH' })}
-                                        className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer border ${
-                                            planForm.priority === 'RENDAH'
-                                                ? 'bg-emerald-50 border-emerald-300 text-emerald-800 shadow-2xs ring-1 ring-emerald-200'
-                                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                                        }`}
-                                    >
-                                        <CheckCircle2 size={13} className={planForm.priority === 'RENDAH' ? 'text-emerald-500' : 'text-slate-400'} />
-                                        Rendah (Rutin)
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* Info Kategori Divisi (Otomatis dari Posisi Akun) */}
-                            <div className="p-3 bg-violet-50/70 border border-violet-100/90 rounded-2xl flex items-center justify-between gap-3">
-                                <div className="min-w-0">
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-violet-600 block">
-                                        Kategori / Divisi Pengisi
-                                    </span>
-                                    <span className="text-xs font-black text-slate-800 truncate block">
-                                        {planForm.position || user.position || userDivision || 'Staff Sarpras'}
-                                    </span>
-                                </div>
-                                <span className="text-[10px] bg-white px-2.5 py-1 rounded-xl text-violet-700 font-bold border border-violet-200 shrink-0">
-                                    Otomatis Sesuai Posisi
-                                </span>
-                            </div>
-
-                            {/* 2. Tanggal Estimasi Selesai (Judul) */}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label className="text-xs font-bold text-slate-700 block mb-1">
-                                        Tanggal Mulai
-                                    </label>
-                                    <input
-                                        required
-                                        type="date"
-                                        value={planForm.startDate}
-                                        onChange={(e) => setPlanForm({ ...planForm, startDate: e.target.value })}
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:bg-white focus:border-violet-500"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="text-xs font-bold text-slate-700 block mb-1">
-                                        3. Tanggal Estimasi Selesai <span className="text-rose-500">*</span>
-                                    </label>
-                                    <input
-                                        required
-                                        type="date"
-                                        value={planForm.endDate}
-                                        min={planForm.startDate || dayjs().format('YYYY-MM-DD')}
-                                        onChange={(e) => handleMainEndDateChange(e.target.value)}
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-violet-700 outline-none focus:bg-white focus:border-violet-500"
-                                    />
-                                </div>
-                            </div>
-
-                            {/* 3. Point-Point Langkah Rencana (Opsional) */}
-                            <div className="space-y-2 pt-1 border-t border-slate-100">
-                                <div className="flex items-center justify-between gap-2 flex-wrap">
-                                    <div>
-                                        <label className="text-xs font-bold text-slate-700 block">
-                                            2. Point-Point Langkah Rencana
-                                        </label>
-                                        <p className="text-[10px] text-slate-400 font-medium">
-                                            Opsional. Tanggal estimasi langkah dibatasi maksimal tanggal estimasi judul.
-                                        </p>
-                                    </div>
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                        {planForm.planType !== 'PROJECT' && (
-                                            <button
-                                                type="button"
-                                                onClick={() => setShowProjectPicker(true)}
-                                                className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1 transition cursor-pointer active:scale-95"
-                                                title="Tarik butir langkah dari Master Project yang aktif"
-                                            >
-                                                <FolderGit2 size={13} /> Tarik dari Project
-                                            </button>
-                                        )}
-                                        <button
-                                            type="button"
-                                            onClick={handleAddItemField}
-                                            className="px-3 py-1 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded-xl text-xs font-bold flex items-center gap-1 transition cursor-pointer active:scale-95"
-                                        >
-                                            <Plus size={13} /> Tambah Langkah
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {planForm.items.length === 0 ? (
-                                    <div className="p-3.5 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-center space-y-1">
-                                        <p className="text-xs font-semibold text-slate-500">
-                                            Belum ada point langkah ditambahkan (Rencana Mandiri).
-                                        </p>
-                                        <p className="text-[11px] text-slate-400">
-                                            Gunakan tombol <span className="font-bold text-emerald-600">"📁 Tarik dari Project"</span> atau klik <span className="font-bold text-violet-600">"+ Tambah Langkah"</span> di atas.
-                                        </p>
-                                    </div>
-                                ) : (
-                                    <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                                        {planForm.items.map((it, idx) => (
-                                            <div key={idx} className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="w-5 text-center text-xs font-black text-violet-600 shrink-0">
-                                                        {idx + 1}.
-                                                    </span>
-                                                    {it.projectId && (
-                                                        <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 text-[9px] font-bold shrink-0 flex items-center gap-0.5" title="Terhubung ke Project Induk">
-                                                            🔗 Project Induk
-                                                        </span>
+                                    <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+                                        {multiPlanRows.map((row, idx) => (
+                                            <div key={idx} className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <span className="text-xs font-black text-violet-700">Rencana #{idx + 1}</span>
+                                                    {multiPlanRows.length > 1 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setMultiPlanRows((prev) => prev.filter((_, i) => i !== idx))}
+                                                            className="text-rose-500 hover:bg-rose-50 p-1 rounded-lg cursor-pointer"
+                                                            title="Hapus baris ini"
+                                                        >
+                                                            <Trash2 size={14} />
+                                                        </button>
                                                     )}
-                                                    <input
-                                                        type="text"
-                                                        required
-                                                        placeholder={`Contoh langkah ke-${idx + 1}...`}
-                                                        value={it.activity}
-                                                        onChange={(e) => handleItemChange(idx, 'activity', e.target.value)}
-                                                        className="flex-1 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-violet-500"
-                                                    />
-                                                    <button
-                                                        type="button"
-                                                        disabled={polishingPlanItemIdx === idx || !it.activity?.trim()}
-                                                        onClick={() => handlePolishPlanItem(idx)}
-                                                        className="px-2 py-1 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded-lg text-[10px] font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-40 shrink-0"
-                                                        title="Rapikan kalimat langkah ini dengan AI"
-                                                    >
-                                                        {polishingPlanItemIdx === idx ? (
-                                                            <RotateCcw size={10} className="animate-spin text-violet-600" />
-                                                        ) : (
-                                                            <Sparkles size={10} className="text-violet-600" />
-                                                        )}
-                                                        <span>Rapikan</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleRemoveItemField(idx)}
-                                                        className="p-1.5 text-slate-300 hover:text-rose-500 rounded-lg hover:bg-rose-50 transition cursor-pointer"
-                                                        title="Hapus langkah ini"
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
                                                 </div>
 
-                                                {/* Step Target Date */}
-                                                <div className="flex items-center justify-between pl-7 pr-1">
-                                                    <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
-                                                        <Calendar size={12} className="text-violet-500" /> Estimasi Tanggal Langkah:
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                                    <div>
+                                                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Jenis *</label>
+                                                        <select
+                                                            value={row.category || 'Non Proyek - Rutin'}
+                                                            onChange={(e) => {
+                                                                const val = e.target.value;
+                                                                setMultiPlanRows((prev) => prev.map((it, i) => i === idx ? { ...it, category: val } : it));
+                                                            }}
+                                                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-violet-500"
+                                                        >
+                                                            <option value="Non Proyek - Rutin">Non Proyek (Rutin)</option>
+                                                            <option value="Non Proyek - Insidentil">Non Proyek (Insidentil)</option>
+                                                            <option value="Proyek">Proyek</option>
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="text-[11px] font-bold text-slate-600 block mb-1">Perkiraan Selesai *</label>
+                                                        <input
+                                                            required
+                                                            type="date"
+                                                            value={row.endDate}
+                                                            onChange={(e) => {
+                                                                const val = e.target.value;
+                                                                setMultiPlanRows((prev) => prev.map((it, i) => i === idx ? { ...it, endDate: val } : it));
+                                                            }}
+                                                            className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-violet-700 outline-none focus:border-violet-500"
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                <div>
+                                                    <label className="text-[11px] font-bold text-slate-600 block mb-1">
+                                                        Ambil dari {row.category === 'Proyek' ? 'Proyek Tahunan' : row.category === 'Non Proyek - Insidentil' ? 'Insidentil Aktif' : 'Template Rutin (ACC)'} (Opsional)
                                                     </label>
+                                                    <select
+                                                        value=""
+                                                        onChange={(e) => {
+                                                            const pickedKey = e.target.value;
+                                                            if (!pickedKey) return;
+                                                            const pool = row.category === 'Proyek'
+                                                                ? projectPickOptions
+                                                                : row.category === 'Non Proyek - Insidentil'
+                                                                    ? incidentalPickOptions
+                                                                    : routinePickOptions;
+                                                            const found = pool.find((o) => o.key === pickedKey);
+                                                            if (found) {
+                                                                setMultiPlanRows((prev) =>
+                                                                    prev.map((it, i) =>
+                                                                        i === idx
+                                                                            ? {
+                                                                                ...it,
+                                                                                title: found.title,
+                                                                                targetOutput: found.target,
+                                                                                ...(found.endDate ? { endDate: found.endDate } : {})
+                                                                            }
+                                                                            : it
+                                                                    )
+                                                                );
+                                                            }
+                                                        }}
+                                                        className="w-full px-3 py-1.5 bg-violet-50/60 border border-violet-200 rounded-xl text-[11px] font-bold text-violet-800 outline-none mb-2"
+                                                    >
+                                                        <option value="">
+                                                            {row.category === 'Proyek'
+                                                                ? '-- Pilih dari Proyek Tahunan (atau ketik manual di bawah) --'
+                                                                : row.category === 'Non Proyek - Insidentil'
+                                                                    ? '-- Pilih dari Pekerjaan Insidentil Aktif (atau ketik manual di bawah) --'
+                                                                    : '-- Pilih dari Template Rutin ACC (atau ketik manual di bawah) --'}
+                                                        </option>
+                                                        {(row.category === 'Proyek'
+                                                            ? projectPickOptions
+                                                            : row.category === 'Non Proyek - Insidentil'
+                                                                ? incidentalPickOptions
+                                                                : routinePickOptions).map((opt) => (
+                                                            <option key={opt.key} value={opt.key}>
+                                                                {opt.label}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                    <label className="text-[11px] font-bold text-slate-600 block mb-1">Nama Kegiatan *</label>
                                                     <input
-                                                        type="date"
-                                                        value={it.targetDate || ''}
-                                                        min={planForm.startDate || dayjs().format('YYYY-MM-DD')}
-                                                        max={planForm.endDate}
-                                                        onChange={(e) => handleItemChange(idx, 'targetDate', e.target.value)}
-                                                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 outline-none focus:border-violet-500"
+                                                        required
+                                                        type="text"
+                                                        placeholder="Contoh: Koordinasi Vendor Pemeliharaan AC Gedung B"
+                                                        value={row.title}
+                                                        onChange={(e) => {
+                                                            const val = e.target.value;
+                                                            setMultiPlanRows((prev) => prev.map((it, i) => i === idx ? { ...it, title: val } : it));
+                                                        }}
+                                                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-violet-500"
+                                                    />
+                                                </div>
+
+                                                <div>
+                                                    <label className="text-[11px] font-bold text-slate-600 block mb-1">Target *</label>
+                                                    <textarea
+                                                        required
+                                                        rows={2}
+                                                        placeholder="Uraikan target capaian pekan depan..."
+                                                        value={row.targetOutput}
+                                                        onChange={(e) => {
+                                                            const val = e.target.value;
+                                                            setMultiPlanRows((prev) => prev.map((it, i) => i === idx ? { ...it, targetOutput: val } : it));
+                                                        }}
+                                                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 outline-none focus:border-violet-500"
                                                     />
                                                 </div>
                                             </div>
                                         ))}
                                     </div>
-                                )}
-                            </div>
+                                </div>
+                            ) : (
+                                <div className="space-y-3.5">
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-700 block mb-1">
+                                            1. Jenis Kegiatan <span className="text-rose-500">*</span>
+                                        </label>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {['Non Proyek - Rutin', 'Non Proyek - Insidentil', 'Proyek'].map((jenis) => {
+                                                const active = (planForm.category || 'Non Proyek - Rutin') === jenis;
+                                                return (
+                                                    <button
+                                                        key={jenis}
+                                                        type="button"
+                                                        onClick={() => setPlanForm({ ...planForm, category: jenis })}
+                                                        className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                                                            active
+                                                                ? 'bg-violet-50 border-violet-400 text-violet-800 ring-2 ring-violet-500/20'
+                                                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                                        }`}
+                                                    >
+                                                        {jenis}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
 
-                            {/* 4. Deskripsi / Catatan Tambahan */}
-                            <div>
-                                <label className="text-xs font-bold text-slate-700 block mb-1">
-                                    Deskripsi / Catatan Tambahan (Opsional)
-                                </label>
-                                <textarea
-                                    rows={2}
-                                    placeholder="Sasaran capaian atau catatan teknis yang diantisipasi..."
-                                    value={planForm.notes}
-                                    onChange={(e) => setPlanForm({ ...planForm, notes: e.target.value })}
-                                    className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 outline-none focus:bg-white focus:border-violet-500"
-                                />
-                            </div>
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-700 block mb-1">
+                                            2. Nama Kegiatan <span className="text-rose-500">*</span>
+                                        </label>
+                                        <input
+                                            required
+                                            type="text"
+                                            placeholder="Contoh: Koordinasi Vendor Pemeliharaan AC Gedung B"
+                                            value={planForm.title}
+                                            onChange={(e) => setPlanForm({ ...planForm, title: e.target.value })}
+                                            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:bg-white focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-700 block mb-1">
+                                            3. Target <span className="text-rose-500">*</span>
+                                        </label>
+                                        <textarea
+                                            required
+                                            rows={2}
+                                            placeholder="Uraikan target capaian pekan depan..."
+                                            value={planForm.targetOutput || ''}
+                                            onChange={(e) => setPlanForm({ ...planForm, targetOutput: e.target.value })}
+                                            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 outline-none focus:bg-white focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-700 block mb-1">
+                                            4. Perkiraan Selesai <span className="text-rose-500">*</span>
+                                        </label>
+                                        <input
+                                            required
+                                            type="date"
+                                            value={planForm.endDate}
+                                            min={planForm.startDate || dayjs().format('YYYY-MM-DD')}
+                                            onChange={(e) => handleMainEndDateChange(e.target.value)}
+                                            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-violet-700 outline-none focus:bg-white focus:border-violet-500"
+                                        />
+                                    </div>
+                                </div>
+                            )}
 
                             {/* Footer Submit Buttons */}
                             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">

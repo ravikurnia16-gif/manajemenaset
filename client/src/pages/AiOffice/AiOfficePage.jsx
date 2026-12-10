@@ -5,6 +5,7 @@ import {
     ShieldAlert, Copy, Trash2, Search, Eye, Save, X, Check, Upload
 } from 'lucide-react';
 import api from '../../lib/axios';
+import WeeklySaranaReportTab from './components/WeeklySaranaReportTab';
 
 const CATEGORY_BADGE = {
     LAPORAN_HARIAN: 'bg-indigo-100 text-indigo-800 border-indigo-200',
@@ -1067,6 +1068,7 @@ export default function AiOfficePage() {
             <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-0.5">
                 {[
                     { id: 'DRAFTS', label: 'Hasil SOP & Dokumen', icon: <FileText size={15} />, badge: (counts.draftReady || 0) + (counts.finalized || 0) },
+                    { id: 'WEEKLY_REPORT', label: 'Laporan Pekanan Bidang', icon: <ClipboardCheck size={15} /> },
                     { id: 'REPORTS', label: 'Laporan Supervisi Harian', icon: <Bot size={15} />, badge: supervisorReports.length },
                     { id: 'ACC_QUEUE', label: 'Antrean Proses', icon: <ClipboardCheck size={15} />, badge: (counts.proposed || 0) + (counts.approvedQueue || 0) },
                     { id: 'SETTINGS', label: 'Format SOP & Pengaturan Staf', icon: <Settings size={15} /> },
@@ -1098,6 +1100,8 @@ export default function AiOfficePage() {
                     <RefreshCw className="mx-auto animate-spin mb-2 text-blue-500" size={24} />
                     <p className="text-xs font-semibold">Memuat ruang kerja Kantor AI...</p>
                 </div>
+            ) : activeTab === 'WEEKLY_REPORT' ? (
+                <WeeklySaranaReportTab showToast={showToast} />
             ) : activeTab === 'ACC_QUEUE' ? (
                 <div className="space-y-6">
                     {/* Legacy Proposed List (if any) */}

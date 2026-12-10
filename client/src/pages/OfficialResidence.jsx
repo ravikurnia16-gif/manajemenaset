@@ -1,10 +1,15 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, createElement } from "react";
 import axios from "../lib/axios";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 import { 
   Home, Building, Users, FileText, Settings, BarChart3, 
   Search, Plus, Edit2, Trash2, Download, AlertTriangle, CheckCircle2,
-  X, ChevronDown, ChevronRight
+  X, RefreshCw
 } from "lucide-react";
+
+const DEFAULT_MOU_RIGHTS = "1. Menempati dan menggunakan unit Rumah Dinas beserta fasilitas yang tersedia secara layak.\n2. Mendapatkan perbaikan kerusakan struktural/berat bangunan dari Bidang Sarana Yayasan Dar El Iman sesuai ketentuan.";
+const DEFAULT_MOU_OBLIGATIONS = "1. Menjaga kebersihan, keamanan, ketertiban, serta merawat bangunan dan fasilitas rumah dinas.\n2. Membayar tagihan listrik, air, internet, dan iuran lingkungan secara tepat waktu.\n3. Tidak mengalihkan, menyewakan, atau merombak bangunan tanpa izin tertulis Yayasan.\n4. Mengembalikan kunci dan unit dalam kondisi baik selambat-lambatnya 14 hari setelah masa perjanjian atau tugas berakhir.";
 
 /* ── Signature Pad Component ─────────────────────────────────────── */
 function SignaturePad({ label, value, onChange }) {
@@ -91,19 +96,7 @@ function SignaturePad({ label, value, onChange }) {
   );
 }
 
-/* ── jsPDF loader ────────────────────────────────────────────────── */
-function loadJsPDF() {
-  return new Promise((resolve) => {
-    if (window.jspdf) { resolve(window.jspdf.jsPDF); return; }
-    const s = document.createElement("script");
-    s.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js";
-    s.onload = () => resolve(window.jspdf.jsPDF);
-    document.head.appendChild(s);
-  });
-}
-
 async function downloadMOUPdf(mou) {
-  const jsPDF = await loadJsPDF();
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const W = doc.internal.pageSize.getWidth();
   const margin = 20;
@@ -211,8 +204,6 @@ async function downloadMOUPdf(mou) {
   const sigH = 25;
   try {
     const qrData = `MOU: ${mou.mouNumber} | Penghuni: ${mou.residentName} | Unit: ${mou.unit?.code || mou.unitId} | Berlaku: ${new Date(mou.startDate).toLocaleDateString("id-ID")} s/d ${new Date(mou.endDate).toLocaleDateString("id-ID")} | Status: ${mou.status} | Ditandatangani secara digital oleh Kepala Bidang Sarana, Yayasan Dar El Iman`;
-    // Create QR code using canvas
-    const qrCanvas = document.createElement('canvas');
     const QRCodeLib = await import('react-qr-code');
     const { createRoot } = await import('react-dom/client');
     const qrContainer = document.createElement('div');
@@ -221,7 +212,6 @@ async function downloadMOUPdf(mou) {
     document.body.appendChild(qrContainer);
     const root = createRoot(qrContainer);
     await new Promise((resolve) => {
-      const { createElement } = require('react');
       root.render(createElement(QRCodeLib.default, { value: qrData, size: 200, level: 'H' }));
       setTimeout(resolve, 300);
     });
@@ -261,7 +251,7 @@ async function downloadMOUPdf(mou) {
   doc.line(margin, nameY, margin + 65, nameY);
   doc.line(W / 2 + 10, nameY, W / 2 + 75, nameY);
   doc.setFontSize(9);
-  doc.text("Kepala Bidang Sarpras", margin, nameY + 5);
+  doc.text("Kepala Bidang Sarana", margin, nameY + 5);
   doc.setFontSize(7); doc.setFont("helvetica", "italic");
   doc.text("(Ditandatangani secara digital)", margin, nameY + 9);
   doc.setFontSize(9); doc.setFont("helvetica", "normal");
@@ -321,40 +311,60 @@ export default function OfficialResidence() {
   const [nameSearch, setNameSearch] = useState("");
   const [showNameDropdown, setShowNameDropdown] = useState(false);
 
+  const currentUser = (() => {
+    try { return JSON.parse(localStorage.getItem("user") || "{}"); } catch { return {}; }
+  })();
+  const canManageResidence = ["SUPER_ADMIN", "ADMIN_ASET", "BIDANG_IT", "KEPALA_BIDANG", "KABID_SARPRAS"].includes(currentUser.role);
+
   const fetchData = async () => {
     setLoading(true);
     try {
       if (activeTab === "Dashboard") {
         const res = await axios.get("/official-residence/dashboard");
-        setStats(res.data);
+        setStats(res.data || {});
       } else if (activeTab === "Data Unit") {
         const res = await axios.get("/official-residence/units");
-        setUnits(res.data);
+        setUnits(res.data || []);
       } else if (activeTab === "Data Penghuni") {
-        const [res, unitsRes] = await Promise.all([
+        const [res, unitsRes, mouRes] = await Promise.all([
           axios.get("/official-residence/residents"),
-          axios.get("/official-residence/units")
+          axios.get("/official-residence/units"),
+          axios.get("/official-residence/mou")
         ]);
-        setResidents(res.data);
-        setUnits(unitsRes.data);
+        setResidents(res.data || []);
+        setUnits(unitsRes.data || []);
+        setMous(mouRes.data || []);
       } else if (activeTab === "MOU") {
         const [res, unitsRes] = await Promise.all([
           axios.get("/official-residence/mou"),
           axios.get("/official-residence/units")
         ]);
-        setMous(res.data);
-        setUnits(unitsRes.data);
+        setMous(res.data || []);
+        setUnits(unitsRes.data || []);
       } else if (activeTab === "Pemeliharaan") {
         const [res, unitsRes] = await Promise.all([
           axios.get("/official-residence/maintenance"),
           axios.get("/official-residence/units")
         ]);
-        setMaintenance(res.data);
-        setUnits(unitsRes.data);
+        setMaintenance(res.data || []);
+        setUnits(unitsRes.data || []);
+      } else if (activeTab === "Laporan") {
+        const [dashRes, unitsRes, resRes, mouRes, maintRes] = await Promise.all([
+          axios.get("/official-residence/dashboard"),
+          axios.get("/official-residence/units"),
+          axios.get("/official-residence/residents"),
+          axios.get("/official-residence/mou"),
+          axios.get("/official-residence/maintenance")
+        ]);
+        setStats(dashRes.data || {});
+        setUnits(unitsRes.data || []);
+        setResidents(resRes.data || []);
+        setMous(mouRes.data || []);
+        setMaintenance(maintRes.data || []);
       }
       
       // Always fetch all users for the dropdowns
-      const usersRes = await axios.get("/personnel/all-users");
+      const usersRes = await axios.get("/personnel/all-users").catch(() => ({ data: [] }));
       setAllUsers(Array.isArray(usersRes.data) ? usersRes.data : (usersRes.data?.users || []));
     } catch (error) {
       console.error("Failed to fetch data:", error);
@@ -363,12 +373,29 @@ export default function OfficialResidence() {
   };
 
   useEffect(() => {
+    setSearch("");
     fetchData();
   }, [activeTab]);
 
   const openModal = (type, data = {}) => { 
-    setShowModal(type); 
-    setForm({ ...data }); 
+    setShowModal(type);
+    if (type === "mou" && !data.id) {
+      const today = new Date().toISOString().split('T')[0];
+      const nextYear = new Date();
+      nextYear.setFullYear(nextYear.getFullYear() + 1);
+      setForm({
+        durationYears: 1,
+        startDate: today,
+        endDate: nextYear.toISOString().split('T')[0],
+        rights: DEFAULT_MOU_RIGHTS,
+        obligations: DEFAULT_MOU_OBLIGATIONS,
+        status: "AKTIF",
+        signedDate: today,
+        ...data
+      });
+    } else {
+      setForm({ ...data });
+    }
   };
   
   const closeModal = () => { 
@@ -417,18 +444,96 @@ export default function OfficialResidence() {
         ...form,
         name: user.name,
         nik: user.nip || "",
+        position: user.position || "",
         phone: user.phone || ""
       });
     } else if (showModal === "mou") {
       setForm({
         ...form,
         residentName: user.name,
-        residentPosition: user.nip || "" // Use residentPosition to store NIY in DB
+        residentPosition: user.nip || user.position || ""
       });
     }
     setNameSearch(user.name);
     setShowNameDropdown(false);
   };
+
+  const handleRenewMOU = async (m) => {
+    const yearsStr = window.prompt(`Perpanjang MOU ${m.mouNumber} (${m.residentName}) untuk berapa tahun?`, "1");
+    if (yearsStr === null) return;
+    const durationYears = Math.max(1, parseInt(yearsStr, 10) || 1);
+    try {
+      await axios.post(`/official-residence/mou/${m.id}/renew`, { durationYears });
+      fetchData();
+    } catch (error) {
+      alert("Gagal memperpanjang MOU: " + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const handleDownloadFullReportPDF = () => {
+    const doc = new jsPDF({ unit: "mm", format: "a4" });
+    doc.setFontSize(15);
+    doc.setFont("helvetica", "bold");
+    doc.text("LAPORAN MANAJEMEN RUMAH DINAS", 14, 18);
+    doc.setFontSize(9);
+    doc.setFont("helvetica", "normal");
+    doc.text(`Yayasan Dar El Iman • Dicetak: ${new Date().toLocaleString("id-ID")}`, 14, 24);
+
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "bold");
+    doc.text(
+      `Ringkasan: ${stats.totalUnits || 0} Unit (${stats.occupiedUnits || 0} Ditempati, ${stats.vacantUnits || 0} Kosong, ${stats.maintenanceUnits || 0} Maintenance) • ${stats.activeMOUs || 0} MOU Aktif • ${stats.expiredMOUs || 0} Kadaluarsa`,
+      14,
+      32
+    );
+
+    autoTable(doc, {
+      startY: 38,
+      head: [["Kode", "Nama / Blok", "Luas", "Status Unit", "Penghuni Aktif", "Kontak"]],
+      body: units.map((u) => [
+        u.code,
+        u.name || (u.blok ? `Blok ${u.blok}` : "-"),
+        u.luas ? `${u.luas} m²` : "-",
+        u.status,
+        u.residents?.[0]?.name || "Kosong",
+        u.residents?.[0]?.phone || "-"
+      ]),
+      styles: { fontSize: 8 },
+      headStyles: { fillColor: [20, 90, 50] }
+    });
+
+    if (mous.length > 0) {
+      autoTable(doc, {
+        startY: (doc.lastAutoTable?.finalY || 90) + 8,
+        head: [["No. MOU", "Unit", "Penghuni", "Berlaku", "Status"]],
+        body: mous.map((m) => [
+          m.mouNumber,
+          m.unit?.code || "-",
+          m.residentName,
+          `${new Date(m.startDate).toLocaleDateString("id-ID")} - ${new Date(m.endDate).toLocaleDateString("id-ID")}`,
+          m.status
+        ]),
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [37, 99, 235] }
+      });
+    }
+
+    doc.save(`Laporan_Rumah_Dinas_${new Date().toISOString().split("T")[0]}.pdf`);
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredUnitsList = units.filter((u) =>
+    !q || `${u.code} ${u.name || ""} ${u.blok || ""} ${u.residents?.[0]?.name || ""}`.toLowerCase().includes(q)
+  );
+  const filteredResidentsList = residents.filter((r) =>
+    !q || `${r.name} ${r.nik || ""} ${r.position || ""} ${r.unit?.code || ""}`.toLowerCase().includes(q)
+  );
+  const filteredMousList = mous.filter((m) =>
+    !q || `${m.mouNumber} ${m.residentName} ${m.unit?.code || ""} ${m.status}`.toLowerCase().includes(q)
+  );
+  const filteredMaintenanceList = maintenance.filter((m) =>
+    !q || `${m.title} ${m.description || ""} ${m.unit?.code || ""} ${m.status}`.toLowerCase().includes(q)
+  );
 
   const filteredUsers = allUsers.filter(u => 
     u.name?.toLowerCase().includes(nameSearch.toLowerCase()) || 
@@ -505,11 +610,11 @@ export default function OfficialResidence() {
                   </h3>
                   <div className="space-y-3">
                     {[
-                      { label: "Aktif", count: stats.activeMOUs, color: "bg-emerald-500" },
-                      { label: "Akan Berakhir (90 Hari)", count: stats.expiringMOUs, color: "bg-amber-500" },
-                      { label: "Sudah Berakhir (Kadaluarsa)", count: stats.expiredMOUs, color: "bg-red-500" }
+                      { label: "Aktif", count: stats.activeMOUs || 0, color: "bg-emerald-500" },
+                      { label: "Akan Berakhir (≤ 90 Hari)", count: stats.expiringMOUs || 0, color: "bg-amber-500" },
+                      { label: "Sudah Berakhir (Kadaluarsa)", count: stats.expiredMOUs || 0, color: "bg-red-500" }
                     ].map(s => (
-                      <div key={s.label} className="p-4 bg-slate-50 rounded-2xl flex justify-between items-center">
+                      <div key={s.label} className="p-3.5 bg-slate-50 rounded-2xl flex justify-between items-center">
                         <div className="flex items-center gap-3">
                           <div className={`w-2 h-2 rounded-full ${s.color}`}></div>
                           <span className="text-sm font-medium text-slate-600">{s.label}</span>
@@ -517,6 +622,22 @@ export default function OfficialResidence() {
                         <span className="font-bold text-slate-800">{s.count}</span>
                       </div>
                     ))}
+                    {stats.expiringMOUList?.length > 0 && (
+                      <div className="pt-3 border-t border-slate-100 space-y-2">
+                        <div className="text-[11px] font-bold uppercase text-slate-400">Perlu Tindak Lanjut Perpanjangan</div>
+                        {stats.expiringMOUList.slice(0, 4).map((m) => (
+                          <div key={m.id} className="flex items-center justify-between text-xs p-2.5 rounded-xl bg-amber-50/70 border border-amber-100">
+                            <div>
+                              <span className="font-bold text-slate-800">{m.residentName}</span>
+                              <span className="text-slate-500 ml-1.5">({m.unit?.code || "-"})</span>
+                            </div>
+                            <span className={`font-bold ${m.status === "KADALUARSA" ? "text-red-600" : "text-amber-700"}`}>
+                              {m.status === "KADALUARSA" ? "Kadaluarsa" : `s/d ${new Date(m.endDate).toLocaleDateString("id-ID")}`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -529,14 +650,16 @@ export default function OfficialResidence() {
               <div className="flex justify-between items-center mb-6">
                 <div className="relative w-72">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                  <input placeholder="Cari unit..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari unit / penghuni..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
-                <button onClick={() => openModal("unit")} className="bg-blue-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg shadow-blue-500/20">
-                  <Plus size={18} /> Tambah Unit
-                </button>
+                {canManageResidence && (
+                  <button onClick={() => openModal("unit")} className="bg-blue-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg shadow-blue-500/20">
+                    <Plus size={18} /> Tambah Unit
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {units.map(u => (
+                {filteredUnitsList.map(u => (
                   <div key={u.id} className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 hover:shadow-md transition-all">
                     <div className="flex justify-between items-start mb-4">
                       <div>
@@ -563,14 +686,16 @@ export default function OfficialResidence() {
                         <div className="text-sm font-semibold text-slate-700">{u.residents?.[0]?.name || "Kosong"}</div>
                       </div>
                     </div>
-                    <div className="flex gap-2">
-                      <button onClick={() => openModal("unit", u)} className="flex-1 flex items-center justify-center gap-2 py-2 bg-blue-50 text-blue-600 rounded-xl text-xs font-bold hover:bg-blue-100 transition-colors">
-                        <Edit2 size={14} /> Edit
-                      </button>
-                      <button onClick={() => handleDelete("unit", u.id)} className="flex-1 flex items-center justify-center gap-2 py-2 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 transition-colors">
-                        <Trash2 size={14} /> Hapus
-                      </button>
-                    </div>
+                    {canManageResidence && (
+                      <div className="flex gap-2">
+                        <button onClick={() => openModal("unit", u)} className="flex-1 flex items-center justify-center gap-2 py-2 bg-blue-50 text-blue-600 rounded-xl text-xs font-bold hover:bg-blue-100 transition-colors">
+                          <Edit2 size={14} /> Edit
+                        </button>
+                        <button onClick={() => handleDelete("unit", u.id)} className="flex-1 flex items-center justify-center gap-2 py-2 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 transition-colors">
+                          <Trash2 size={14} /> Hapus
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -583,43 +708,57 @@ export default function OfficialResidence() {
               <div className="flex justify-between items-center mb-6">
                 <div className="relative w-72">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                  <input placeholder="Cari penghuni..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari penghuni / NIY / unit..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
-                <button onClick={() => openModal("resident")} className="bg-blue-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg shadow-blue-500/20">
-                  <Plus size={18} /> Tambah Penghuni
-                </button>
+                {canManageResidence && (
+                  <button onClick={() => openModal("resident")} className="bg-blue-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg shadow-blue-500/20">
+                    <Plus size={18} /> Tambah Penghuni
+                  </button>
+                )}
               </div>
               <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-50 text-slate-500">
                     <tr>
                       <th className="px-6 py-4 font-bold">Nama & NIY</th>
+                      <th className="px-6 py-4 font-bold">Jabatan</th>
                       <th className="px-6 py-4 font-bold">Unit</th>
                       <th className="px-6 py-4 font-bold">Kontak</th>
-                      <th className="px-6 py-4 font-bold">Status</th>
-                      <th className="px-6 py-4 font-bold text-right">Aksi</th>
+                      <th className="px-6 py-4 font-bold">Status & MOU</th>
+                      {canManageResidence && <th className="px-6 py-4 font-bold text-right">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {residents.map(r => (
+                    {filteredResidentsList.map(r => {
+                      const activeMou = mous.find(m => m.unitId === r.unitId && ["AKTIF", "DIPERPANJANG"].includes(m.status));
+                      return (
                       <tr key={r.id} className="hover:bg-slate-50 transition-colors">
                         <td className="px-6 py-4">
                           <div className="font-bold text-slate-800">{r.name}</div>
                           <div className="text-xs text-slate-400">{r.nik || r.niy || "-"}</div>
                         </td>
+                        <td className="px-6 py-4 text-slate-600 text-xs">{r.position || "-"}</td>
                         <td className="px-6 py-4 font-medium text-slate-700">{r.unit?.code}</td>
                         <td className="px-6 py-4 text-slate-600">{r.phone || "-"}</td>
-                        <td className="px-6 py-4">
-                          <span className={`text-[10px] px-2 py-1 rounded-full font-bold uppercase ${statusColor(r.status)}`}>{r.status}</span>
+                        <td className="px-6 py-4 space-y-1">
+                          <div><span className={`text-[10px] px-2 py-1 rounded-full font-bold uppercase ${statusColor(r.status)}`}>{r.status}</span></div>
+                          {activeMou ? (
+                            <div className="text-[10px] text-emerald-700 font-semibold">MOU s/d {new Date(activeMou.endDate).toLocaleDateString("id-ID")}</div>
+                          ) : (
+                            <div className="text-[10px] text-amber-600 font-semibold">Belum ada MOU aktif</div>
+                          )}
                         </td>
-                        <td className="px-6 py-4 text-right">
-                          <div className="flex justify-end gap-2">
-                            <button onClick={() => openModal("resident", r)} className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100"><Edit2 size={16} /></button>
-                            <button onClick={() => handleDelete("resident", r.id)} className="p-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100"><Trash2 size={16} /></button>
-                          </div>
-                        </td>
+                        {canManageResidence && (
+                          <td className="px-6 py-4 text-right">
+                            <div className="flex justify-end gap-2">
+                              <button onClick={() => openModal("resident", r)} className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100"><Edit2 size={16} /></button>
+                              <button onClick={() => handleDelete("resident", r.id)} className="p-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100"><Trash2 size={16} /></button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -632,14 +771,16 @@ export default function OfficialResidence() {
               <div className="flex justify-between items-center mb-6">
                 <div className="relative w-72">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                  <input placeholder="Cari MOU..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari nomor MOU / penghuni..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
-                <button onClick={() => openModal("mou")} className="bg-blue-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg shadow-blue-500/20">
-                  <Plus size={18} /> Buat MOU Baru
-                </button>
+                {canManageResidence && (
+                  <button onClick={() => openModal("mou")} className="bg-blue-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg shadow-blue-500/20">
+                    <Plus size={18} /> Buat MOU Baru
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-6">
-                {mous.map(m => (
+                {filteredMousList.map(m => (
                   <div key={m.id} className="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 hover:shadow-md transition-all">
                     <div className="flex justify-between items-start mb-4">
                       <div>
@@ -662,12 +803,19 @@ export default function OfficialResidence() {
                       <button onClick={() => handleDownloadPDF(m)} disabled={pdfLoading === m.id} className="flex-1 flex items-center justify-center gap-2 py-2 bg-emerald-50 text-emerald-600 rounded-xl text-xs font-bold hover:bg-emerald-100 transition-colors disabled:opacity-50">
                         {pdfLoading === m.id ? <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-emerald-600"></div> : <Download size={14} />} PDF
                       </button>
-                      <button onClick={() => openModal("mou", m)} className="flex items-center justify-center p-2 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-100 transition-colors">
-                        <Edit2 size={16} />
-                      </button>
-                      <button onClick={() => handleDelete("mou", m.id)} className="flex items-center justify-center p-2 bg-red-50 text-red-600 rounded-xl hover:bg-red-100 transition-colors">
-                        <Trash2 size={16} />
-                      </button>
+                      {canManageResidence && (
+                        <>
+                          <button onClick={() => handleRenewMOU(m)} className="flex items-center justify-center gap-1 px-2.5 py-2 bg-purple-50 text-purple-700 rounded-xl text-xs font-bold hover:bg-purple-100 transition-colors" title="Perpanjang MOU">
+                            <RefreshCw size={14} /> Perpanjang
+                          </button>
+                          <button onClick={() => openModal("mou", m)} className="flex items-center justify-center p-2 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-100 transition-colors">
+                            <Edit2 size={16} />
+                          </button>
+                          <button onClick={() => handleDelete("mou", m.id)} className="flex items-center justify-center p-2 bg-red-50 text-red-600 rounded-xl hover:bg-red-100 transition-colors">
+                            <Trash2 size={16} />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -681,7 +829,7 @@ export default function OfficialResidence() {
               <div className="flex justify-between items-center mb-6">
                 <div className="relative w-72">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                  <input placeholder="Cari laporan..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                  <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari laporan pemeliharaan..." className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
                 <button onClick={() => openModal("maintenance")} className="bg-blue-600 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 shadow-lg shadow-blue-500/20">
                   <Plus size={18} /> Lapor Pemeliharaan
@@ -696,11 +844,11 @@ export default function OfficialResidence() {
                       <th className="px-6 py-4 font-bold">Tanggal Lapor</th>
                       <th className="px-6 py-4 font-bold">Prioritas</th>
                       <th className="px-6 py-4 font-bold">Status</th>
-                      <th className="px-6 py-4 font-bold text-right">Aksi</th>
+                      {canManageResidence && <th className="px-6 py-4 font-bold text-right">Aksi</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {maintenance.map(m => (
+                    {filteredMaintenanceList.map(m => (
                       <tr key={m.id} className="hover:bg-slate-50 transition-colors">
                         <td className="px-6 py-4">
                           <div className="font-bold text-slate-800">{m.title}</div>
@@ -714,12 +862,14 @@ export default function OfficialResidence() {
                         <td className="px-6 py-4">
                           <span className={`text-[10px] px-2 py-1 rounded-full font-bold uppercase ${statusColor(m.status)}`}>{m.status.replace('_', ' ')}</span>
                         </td>
-                        <td className="px-6 py-4 text-right">
-                          <div className="flex justify-end gap-2">
-                            <button onClick={() => openModal("maintenance", m)} className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100"><Edit2 size={16} /></button>
-                            <button onClick={() => handleDelete("maintenance", m.id)} className="p-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100"><Trash2 size={16} /></button>
-                          </div>
-                        </td>
+                        {canManageResidence && (
+                          <td className="px-6 py-4 text-right">
+                            <div className="flex justify-end gap-2">
+                              <button onClick={() => openModal("maintenance", m)} className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100"><Edit2 size={16} /></button>
+                              <button onClick={() => handleDelete("maintenance", m.id)} className="p-2 bg-red-50 text-red-600 rounded-lg hover:bg-red-100"><Trash2 size={16} /></button>
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -775,7 +925,7 @@ export default function OfficialResidence() {
                 </div>
               </div>
               <div className="flex justify-end">
-                <button className="bg-slate-800 text-white px-6 py-3 rounded-xl text-sm font-bold flex items-center gap-2 hover:bg-slate-700 transition-colors">
+                <button onClick={handleDownloadFullReportPDF} className="bg-slate-800 text-white px-6 py-3 rounded-xl text-sm font-bold flex items-center gap-2 hover:bg-slate-700 transition-colors">
                   <Download size={18} /> Unduh Laporan Lengkap (PDF)
                 </button>
               </div>
@@ -803,9 +953,15 @@ export default function OfficialResidence() {
             <div className="space-y-4">
               {showModal === "unit" && (
                 <>
-                  <div>
-                    <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Kode Unit</label>
-                    <input value={form.code || ""} onChange={e => setForm({...form, code: e.target.value})} placeholder="Contoh: RD-001" className={ic} />
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Kode Unit *</label>
+                      <input value={form.code || ""} onChange={e => setForm({...form, code: e.target.value})} placeholder="Contoh: RD-001" className={ic} />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Nama Unit</label>
+                      <input value={form.name || ""} onChange={e => setForm({...form, name: e.target.value})} placeholder="Contoh: Rumah Dinas A-1" className={ic} />
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
@@ -817,17 +973,23 @@ export default function OfficialResidence() {
                       <input type="number" value={form.lantai || 1} onChange={e => setForm({...form, lantai: e.target.value})} className={ic} />
                     </div>
                   </div>
-                  <div>
-                    <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Luas (m²)</label>
-                    <input type="number" value={form.luas || ""} onChange={e => setForm({...form, luas: e.target.value})} className={ic} />
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Luas (m²)</label>
+                      <input type="number" value={form.luas || ""} onChange={e => setForm({...form, luas: e.target.value})} className={ic} />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Status</label>
+                      <select value={form.status || "KOSONG"} onChange={e => setForm({...form, status: e.target.value})} className={ic}>
+                        <option value="KOSONG">Kosong</option>
+                        <option value="DITEMPATI">Ditempati</option>
+                        <option value="MAINTENANCE">Maintenance</option>
+                      </select>
+                    </div>
                   </div>
                   <div>
-                    <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Status</label>
-                    <select value={form.status || "KOSONG"} onChange={e => setForm({...form, status: e.target.value})} className={ic}>
-                      <option value="KOSONG">Kosong</option>
-                      <option value="DITEMPATI">Ditempati</option>
-                      <option value="MAINTENANCE">Maintenance</option>
-                    </select>
+                    <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Fasilitas Tersedia</label>
+                    <input value={form.facilities || ""} onChange={e => setForm({...form, facilities: e.target.value})} placeholder="Contoh: 2 Kamar, Listrik 1300W, PDAM, AC" className={ic} />
                   </div>
                 </>
               )}
@@ -869,6 +1031,10 @@ export default function OfficialResidence() {
                       <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">NIY</label>
                       <input value={form.nik || ""} onChange={e => setForm({...form, nik: e.target.value})} className={ic} />
                     </div>
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Jabatan / Amanah</label>
+                    <input value={form.position || ""} onChange={e => setForm({...form, position: e.target.value})} placeholder="Contoh: Kepala Sekolah / Guru / Staf" className={ic} />
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div>
@@ -971,7 +1137,22 @@ export default function OfficialResidence() {
                   <div className="grid grid-cols-3 gap-4">
                     <div>
                       <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Tgl Mulai</label>
-                      <input type="date" value={form.startDate ? form.startDate.split('T')[0] : ""} onChange={e => setForm({...form, startDate: e.target.value})} className={ic} />
+                      <input
+                        type="date"
+                        value={form.startDate ? form.startDate.split('T')[0] : ""}
+                        onChange={e => {
+                          const startStr = e.target.value;
+                          const yrs = Math.max(1, parseInt(form.durationYears || 1, 10));
+                          let nextEnd = form.endDate;
+                          if (startStr) {
+                            const d = new Date(startStr);
+                            d.setFullYear(d.getFullYear() + yrs);
+                            nextEnd = d.toISOString().split('T')[0];
+                          }
+                          setForm({...form, startDate: startStr, endDate: nextEnd});
+                        }}
+                        className={ic}
+                      />
                     </div>
                     <div>
                       <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Tgl Selesai</label>
@@ -979,8 +1160,32 @@ export default function OfficialResidence() {
                     </div>
                     <div>
                       <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Durasi (Thn)</label>
-                      <input type="number" value={form.durationYears || 1} onChange={e => setForm({...form, durationYears: e.target.value})} className={ic} />
+                      <input
+                        type="number"
+                        min="1"
+                        value={form.durationYears || 1}
+                        onChange={e => {
+                          const yrs = Math.max(1, parseInt(e.target.value || 1, 10));
+                          let nextEnd = form.endDate;
+                          if (form.startDate) {
+                            const d = new Date(form.startDate);
+                            d.setFullYear(d.getFullYear() + yrs);
+                            nextEnd = d.toISOString().split('T')[0];
+                          }
+                          setForm({...form, durationYears: yrs, endDate: nextEnd});
+                        }}
+                        className={ic}
+                      />
                     </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setForm({...form, rights: DEFAULT_MOU_RIGHTS, obligations: DEFAULT_MOU_OBLIGATIONS})}
+                      className="text-xs font-bold text-blue-600 hover:underline"
+                    >
+                      Isi Template Hak & Kewajiban Standar YDEI
+                    </button>
                   </div>
                   <div>
                     <label className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 block">Hak & Fasilitas</label>
@@ -1011,7 +1216,7 @@ export default function OfficialResidence() {
                         <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
                         <span className="text-sm font-bold text-emerald-800">Tanda Tangan Digital Pihak Pertama</span>
                       </div>
-                      <p className="text-xs text-emerald-600 ml-7">Tanda tangan Kepala Bidang Sarpras akan otomatis berupa QR Code verifikasi pada dokumen PDF.</p>
+                      <p className="text-xs text-emerald-600 ml-7">Tanda tangan Kepala Bidang Sarana akan otomatis berupa QR Code verifikasi pada dokumen PDF.</p>
                     </div>
                     <SignaturePad label="Tanda Tangan Pihak Kedua (Penghuni)" value={form.signatureParty2} onChange={val => setForm({...form, signatureParty2: val})} />
                   </div>

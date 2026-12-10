@@ -10,6 +10,9 @@ router.use(authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET', 'BIDANG_IT']));
 
 router.get('/', auditController.getAllSessions);
 router.post('/', auditController.createSession);
+router.get('/sop-procurement', auditController.getProcurementSopAudits);
+router.post('/sop-procurement/bulk-mark', auditController.bulkMarkProcurementSopAudits);
+router.post('/sop-procurement/:procurementId', auditController.saveProcurementSopAudit);
 router.get('/:id', auditController.getSessionById);
 router.post('/upload-photo', handleUpload('photo', 'audit'), auditController.uploadPhoto);
 router.post('/verify', auditController.verifyItem);

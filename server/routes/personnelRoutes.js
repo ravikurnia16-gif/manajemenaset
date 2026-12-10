@@ -75,4 +75,31 @@ router.post('/kajian', handleUpload('photo', 'kajian'), staffKajianController.cr
 router.put('/kajian/:id', handleUpload('photo', 'kajian'), staffKajianController.updateKajian);
 router.delete('/kajian/:id', staffKajianController.deleteKajian);
 
+// Aturan Standar Tahunan Pelatihan & Kajian
+const { getAnnualRuleConfig, resolveAnnualPeriodWindow, updateAnnualRuleConfig } = require('../services/annualRuleService');
+router.get('/annual-rules', async (req, res) => {
+    try {
+        const config = await getAnnualRuleConfig();
+        const period = resolveAnnualPeriodWindow(config, new Date());
+        res.json({ success: true, config, period });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+router.put('/annual-rules', async (req, res) => {
+    try {
+        const role = req.user?.role || '';
+        const pos = (req.user?.position || '').toLowerCase();
+        const allowed = ['SUPER_ADMIN', 'KABID_SARPRAS', 'ADMIN_ASET', 'BIDANG_IT', 'KEPALA_BIDANG'].includes(role) || pos.includes('kepala bidang');
+        if (!allowed) {
+            return res.status(403).json({ error: 'Hanya Super Admin / Kabid / Admin Aset yang dapat mengubah standar aturan tahunan.' });
+        }
+        const config = await updateAnnualRuleConfig(req.body);
+        const period = resolveAnnualPeriodWindow(config, new Date());
+        res.json({ success: true, config, period, message: 'Aturan standar tahunan berhasil diperbarui.' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 module.exports = router;

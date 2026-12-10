@@ -53,7 +53,7 @@ const ExecutiveDashboardTab = ({
                                 Pelaporan & Perencanaan Kepala Bidang Sarana
                             </h4>
                             <p className="text-xs text-blue-100">
-                                Sebagai Kepala Bidang Sarana, Anda dapat menyusun rencana kerja strategis (Pekanan/Project) dan mengisi laporan kegiatan harian (Metode PPP).
+                                Sebagai Kepala Bidang Sarana, Anda dapat menyusun rencana kerja strategis (Pekanan/Project) dan memantau ringkasan kegiatan harian staf.
                             </p>
                         </div>
                     </div>
@@ -204,15 +204,15 @@ const ExecutiveDashboardTab = ({
                             onClick={async () => {
                                 try {
                                     const res = await api.post('/laporan/send-daily-summary');
-                                    alert(res.data?.message || 'Rangkuman harian metode PPP berhasil dikirim ke WhatsApp Kabid!');
+                                    alert(res.data?.message || 'Rangkuman harian berhasil dikirim ke WhatsApp Kabid!');
                                 } catch (e) {
                                     alert(e.response?.data?.error || 'Gagal mengirim rangkuman ke Kabid.');
                                 }
                             }}
                             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border border-emerald-400/30 cursor-pointer shadow-md shadow-emerald-600/20"
-                            title="Kirim Rangkuman Laporan Harian Metode PPP ke WhatsApp Kepala Bidang Sarana"
+                            title="Kirim Rangkuman Laporan Harian ke WhatsApp Kepala Bidang Sarana"
                         >
-                            <Send size={14} /> 📲 Kirim PPP ke WA Kabid
+                            <Send size={14} /> 📲 Kirim Rangkuman ke WA Kabid
                         </button>
                         <button
                             onClick={() => runAiAnalysis('DAILY_DIGEST')}

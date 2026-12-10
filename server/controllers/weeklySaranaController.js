@@ -1,0 +1,343 @@
+const weeklySaranaService = require('../services/weeklySaranaService');
+const minioService = require('../services/minioService');
+
+async function resolveUploadedPhoto(req) {
+    if (!req.file) return req.body?.photoUrl || null;
+    try {
+        const uploadedUrl = await minioService.uploadFile(
+            req.file.buffer,
+            req.file.originalname,
+            req.file.mimetype,
+            'laporan'
+        );
+        return uploadedUrl;
+    } catch (err) {
+        console.error('[WeeklySarana] MinIO upload error:', err.message);
+        throw Object.assign(new Error('Gagal mengunggah foto bukti: ' + err.message), { statusCode: 500 });
+    }
+}
+
+exports.getDevClock = async (req, res) => {
+    try {
+        const status = weeklySaranaService.getDevClockStatus();
+        res.json(status);
+    } catch (err) {
+        res.status(err.status || err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.setDevClock = async (req, res) => {
+    try {
+        const status = weeklySaranaService.setDevClock(req.body || {});
+        res.json(status);
+    } catch (err) {
+        res.status(err.status || err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.listProjects = async (req, res) => {
+    try {
+        const projects = await weeklySaranaService.listProjects(req.user);
+        res.json({ projects, canManage: weeklySaranaService.isKabidSarana(req.user) });
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.createProject = async (req, res) => {
+    try {
+        if (!weeklySaranaService.isKabidSarana(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana / Super Admin yang dapat membuat Proyek Tahunan.' });
+        }
+        const created = await weeklySaranaService.createProject(req.body, req.user);
+        res.status(201).json(created);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateProject = async (req, res) => {
+    try {
+        if (!weeklySaranaService.isKabidSarana(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana / Super Admin yang dapat mengubah Proyek Tahunan.' });
+        }
+        const updated = await weeklySaranaService.updateProject(req.params.id, req.body);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.deleteProject = async (req, res) => {
+    try {
+        if (!weeklySaranaService.isKabidSarana(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana / Super Admin yang dapat menghapus Proyek Tahunan.' });
+        }
+        const result = await weeklySaranaService.deleteProject(req.params.id);
+        res.json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateStepProgress = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateStepProgress(req.params.stepId, req.body, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateSubStepProgress = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateSubStepProgress(req.params.subStepId, req.body, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.listNonProject = async (req, res) => {
+    try {
+        const { periodStart, periodEnd } = req.query;
+        const data = await weeklySaranaService.listNonProjectActivities({
+            periodStart,
+            periodEnd,
+            user: req.user
+        });
+        res.json(data);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.createRoutine = async (req, res) => {
+    try {
+        const photoUrl = await resolveUploadedPhoto(req);
+        const created = await weeklySaranaService.createRoutineActivity({ ...req.body, photoUrl }, req.user);
+        res.status(201).json(created);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateRoutine = async (req, res) => {
+    try {
+        const payload = { ...req.body };
+        if (req.file) {
+            payload.photoUrl = await resolveUploadedPhoto(req);
+        }
+        const updated = await weeklySaranaService.updateRoutineActivity(req.params.id, payload, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.deleteRoutine = async (req, res) => {
+    try {
+        const result = await weeklySaranaService.deleteRoutineActivity(req.params.id, req.user);
+        res.json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.createIncidental = async (req, res) => {
+    try {
+        const photoUrl = await resolveUploadedPhoto(req);
+        const created = await weeklySaranaService.createIncidentalActivity({ ...req.body, photoUrl }, req.user);
+        res.status(201).json(created);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateIncidental = async (req, res) => {
+    try {
+        const payload = { ...req.body };
+        if (req.file) {
+            payload.photoUrl = await resolveUploadedPhoto(req);
+        }
+        const updated = await weeklySaranaService.updateIncidentalActivity(req.params.id, payload, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.deleteIncidental = async (req, res) => {
+    try {
+        const result = await weeklySaranaService.deleteIncidentalActivity(req.params.id, req.user);
+        res.json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.listRoutineTemplates = async (req, res) => {
+    try {
+        const templates = await weeklySaranaService.listRoutineTemplates(req.user);
+        res.json(templates);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.createRoutineTemplate = async (req, res) => {
+    try {
+        const created = await weeklySaranaService.createRoutineTemplate(req.body, req.user);
+        res.status(201).json(created);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateRoutineTemplate = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateRoutineTemplate(req.params.id, req.body, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.reviewRoutineTemplate = async (req, res) => {
+    try {
+        const reviewed = await weeklySaranaService.reviewRoutineTemplate(req.params.id, req.body, req.user);
+        res.json(reviewed);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.deleteRoutineTemplate = async (req, res) => {
+    try {
+        const result = await weeklySaranaService.deleteRoutineTemplate(req.params.id, req.user);
+        res.json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.createObstacle = async (req, res) => {
+    try {
+        const created = await weeklySaranaService.createObstacle(req.body, req.user);
+        res.status(201).json(created);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateObstacle = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateObstacle(req.params.id, req.body, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.deleteObstacle = async (req, res) => {
+    try {
+        const result = await weeklySaranaService.deleteObstacle(req.params.id, req.user);
+        res.json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.createNextWeekPlan = async (req, res) => {
+    try {
+        const created = await weeklySaranaService.createNextWeekPlan(req.body, req.user);
+        res.status(201).json(created);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateNextWeekPlan = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateNextWeekPlan(req.params.id, req.body, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.deleteNextWeekPlan = async (req, res) => {
+    try {
+        const result = await weeklySaranaService.deleteNextWeekPlan(req.params.id, req.user);
+        res.json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.getMyWeeklyStatus = async (req, res) => {
+    try {
+        const status = await weeklySaranaService.getMyWeeklyStatus(req.user);
+        res.json(status);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.listReports = async (req, res) => {
+    try {
+        if (!weeklySaranaService.isKabidSarana(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana yang dapat melihat rekap laporan pekanan.' });
+        }
+        const reports = await weeklySaranaService.listWeeklyReports();
+        res.json(reports);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.getReportByPeriod = async (req, res) => {
+    try {
+        if (!weeklySaranaService.isKabidSarana(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana yang dapat mengakses laporan pekanan.' });
+        }
+        const { periodStart, periodEnd } = req.query;
+        const range = weeklySaranaService.getWeekRangeWIB();
+        const report = await weeklySaranaService.getWeeklyReportByPeriod(
+            periodStart || range.periodStart,
+            periodEnd || range.periodEnd
+        );
+        res.json(report || null);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.autoDraftReport = async (req, res) => {
+    try {
+        if (!weeklySaranaService.isKabidSarana(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana yang dapat menyusun draf laporan pekanan.' });
+        }
+        const { periodStart, periodEnd, useAi = false } = req.body || {};
+        const draft = await weeklySaranaService.autoDraftWeeklyReport({
+            periodStart,
+            periodEnd,
+            useAi: Boolean(useAi)
+        });
+        res.json(draft);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.saveReport = async (req, res) => {
+    try {
+        if (!weeklySaranaService.isKabidSarana(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana yang dapat menyimpan laporan pekanan.' });
+        }
+        const saved = await weeklySaranaService.saveWeeklyReport(req.body, req.user);
+        res.json(saved);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};

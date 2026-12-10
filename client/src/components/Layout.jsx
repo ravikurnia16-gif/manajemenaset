@@ -14,6 +14,7 @@ const Layout = () => {
     const [selectedNotif, setSelectedNotif] = useState(null);
     const [hasReported, setHasReported] = useState(true); // default true to prevent flash
     const [reportWarningType, setReportWarningType] = useState('');
+    const [isPastWeeklyDeadline, setIsPastWeeklyDeadline] = useState(false);
     const location = useLocation();
     const navigate = useNavigate();
 
@@ -110,61 +111,29 @@ const Layout = () => {
 
     useEffect(() => {
         const checkReportStatus = async () => {
-            const pos = (user?.position || '').toLowerCase();
-            const role = user?.role || '';
-            const isKabid = role === 'KABID_SARPRAS' || pos.includes('kepala bidang');
-            const sarprasKeywords = [
-                'sarana dan prasarana',
-                'manajemen aset',
-                'gudang dan logistik',
-                'gudang',
-                'teknisi',
-                'keuangan dan administrasi',
-                'kendaraan',
-                'infrastruktur it',
-                'desainer',
-                'staff it'
-            ];
-            const isStaffSarpras = sarprasKeywords.some(kw => pos.includes(kw));
-            const isAdminAset = ['ADMIN_ASET', 'BIDANG_IT', 'SUPER_ADMIN'].includes(role) || pos.includes('admin aset') || isStaffSarpras;
-
-            // Hanya Role ADMIN_ASET / Staff Sarpras yang memiliki kewajiban mengisi laporan harian
-            if (isKabid || !isAdminAset) {
-                setHasReported(true);
-                return;
-            }
-
             try {
-                const res = await api.get('/laporan/status');
-
-                const now = new Date();
-                const hour = now.getHours();
-                const minute = now.getMinutes();
-                const currentTime = hour + (minute / 60);
-
-                let shouldWarn = false;
-                let warningType = '';
-
-                // Laporan Pagi: check if missing after 13:30 WIB
-                if (currentTime >= 13.5 && !res.data.hasMorning) {
-                    shouldWarn = true;
-                    warningType = 'Pagi';
+                const token = localStorage.getItem('token');
+                if (!token) {
+                    setHasReported(true);
+                    return;
                 }
-
-                // Laporan Siang: check if missing after 19:00 WIB
-                if (currentTime >= 19.0 && !res.data.hasAfternoon) {
-                    shouldWarn = true;
-                    warningType = warningType ? 'Pagi & Siang' : 'Siang';
+                const res = await api.get('/weekly-sarana/my-weekly-status');
+                const data = res.data || {};
+                if (data.shouldShowReminderBanner) {
+                    setHasReported(false);
+                    setIsPastWeeklyDeadline(Boolean(data.isPastDeadline11));
+                    setReportWarningType(data.isPastDeadline11 ? 'Melewati 11:00 WIB' : 'Sebelum 11:00 WIB');
+                } else {
+                    setHasReported(true);
+                    setIsPastWeeklyDeadline(false);
                 }
-
-                setHasReported(!shouldWarn);
-                if (shouldWarn) setReportWarningType(warningType);
-
             } catch (err) {
-                console.error('Failed to fetch report status', err);
+                console.error('Failed to fetch weekly report status', err);
             }
         };
         checkReportStatus();
+        window.addEventListener('sarana-dev-clock-changed', checkReportStatus);
+        return () => window.removeEventListener('sarana-dev-clock-changed', checkReportStatus);
     }, [location.pathname]);
 
     // --- PUSH NOTIFICATION REGISTRATION ---
@@ -406,14 +375,16 @@ const Layout = () => {
                 </header>
 
                 {!hasReported && !location.pathname.startsWith('/laporan') && (
-                    <div className="bg-rose-500 text-white px-4 py-2 flex items-center justify-between shadow-md shrink-0 z-20 animate-in slide-in-from-top-2">
-                        <div className="flex items-center gap-2 text-sm font-bold">
-                            <AlertCircle size={18} className="animate-pulse" />
-                            Anda belum mengisi Laporan Kegiatan {reportWarningType || ''} hari ini!
+                    <div className={`${isPastWeeklyDeadline ? 'bg-rose-600' : 'bg-amber-500'} text-white px-4 py-2 flex items-center justify-between shadow-md shrink-0 z-20 animate-in slide-in-from-top-2`}>
+                        <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
+                            <AlertCircle size={18} className="animate-pulse shrink-0" />
+                            <span>
+                                Pengingat Pekanan (Jumat): Mohon lengkapi Laporan Pekanan Bidang Sarana ({reportWarningType || 'Sebelum 11:00 WIB'}).
+                            </span>
                         </div>
                         <Link
                             to="/laporan"
-                            className="bg-white text-rose-600 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider hover:bg-rose-50 transition-colors shadow-sm"
+                            className="bg-white text-rose-600 px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider hover:bg-rose-50 transition-colors shadow-sm shrink-0"
                         >
                             Isi Sekarang
                         </Link>

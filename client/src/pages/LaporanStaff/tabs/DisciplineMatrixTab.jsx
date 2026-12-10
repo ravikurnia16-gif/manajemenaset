@@ -122,7 +122,7 @@ export default function DisciplineMatrixTab({
                         Matriks Rekapitulasi Kedisiplinan Staf
                     </h3>
                     <p className="text-xs text-slate-400 font-medium mt-0.5">
-                        Rekapitulasi kepatuhan pelaporan harian staf Divisi Sarana dan Prasarana (Metode PPP).
+                        Rekapitulasi kepatuhan pelaporan harian staf Divisi Sarana dan Prasarana.
                     </p>
                 </div>
                 <div className="flex items-center gap-3">
@@ -237,7 +237,7 @@ export default function DisciplineMatrixTab({
                                                             ? 'bg-slate-100/60 text-slate-300 hover:bg-slate-200/60'
                                                             : 'bg-slate-100 text-slate-300 hover:bg-slate-200'
                                                     }`} 
-                                                    title={`${st.name} (${dayjs(d).format('DD MMM')}): ${stat === 'LENGKAP' ? 'Laporan Lengkap (Metode PPP)' : stat === 'PARSIAL' ? 'Parsial (Sesi Lama)' : 'Belum Lapor / Libur'}. Klik untuk detail.`}
+                                                    title={`${st.name} (${dayjs(d).format('DD MMM')}): ${stat === 'LENGKAP' ? 'Laporan Lengkap' : stat === 'PARSIAL' ? 'Parsial (Sesi Lama)' : 'Belum Lapor / Libur'}. Klik untuk detail.`}
                                                 >
                                                     {stat === 'LENGKAP' ? '✓' : stat === 'PARSIAL' ? '½' : '—'}
                                                 </button>
@@ -266,7 +266,7 @@ export default function DisciplineMatrixTab({
                         </span>
                         <div className="flex items-center gap-1.5">
                             <span className="w-5 h-5 rounded bg-emerald-100 text-emerald-700 font-black text-[10px] flex items-center justify-center">✓</span>
-                            <span className="text-[11px] font-bold text-slate-700">Laporan Lengkap (Format Baru PPP)</span>
+                            <span className="text-[11px] font-bold text-slate-700">Laporan Lengkap</span>
                         </div>
                         <div className="flex items-center gap-1.5">
                             <span className="w-5 h-5 rounded bg-amber-100 text-amber-700 font-black text-[10px] flex items-center justify-center">½</span>
@@ -318,7 +318,7 @@ export default function DisciplineMatrixTab({
                                 <span className="text-xs font-bold text-slate-600">Status Kedisiplinan:</span>
                                 {selectedCell.data?.status === 'LENGKAP' ? (
                                     <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                        <CheckCircle2 size={13} /> Laporan Lengkap (Metode PPP)
+                                        <CheckCircle2 size={13} /> Laporan Lengkap
                                     </span>
                                 ) : selectedCell.data?.status === 'PARSIAL' ? (
                                     <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-200">

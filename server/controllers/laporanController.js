@@ -1626,6 +1626,64 @@ exports.getWeeklySummary = async (req, res) => {
 };
 
 /**
+ * PUT /api/laporan/:id/edit-existing
+ * Edit an existing PersonnelReport (cannot create a new report).
+ */
+exports.updateExistingReport = async (req, res) => {
+    try {
+        const reportId = parseInt(req.params.id, 10);
+        if (!reportId) {
+            return res.status(400).json({ error: 'ID laporan tidak valid.' });
+        }
+        const existing = await prisma.personnelReport.findUnique({ where: { id: reportId } });
+        if (!existing) {
+            return res.status(404).json({ error: 'Laporan tidak ditemukan. Tidak dapat menambahkan laporan baru dari riwayat.' });
+        }
+        if (!isKabid(req.user) && Number(existing.userId) !== Number(req.user.id)) {
+            return res.status(403).json({ error: 'Anda hanya dapat mengedit laporan milik Anda sendiri.' });
+        }
+
+        const oldMeta = typeof existing.metadata === 'object' && existing.metadata !== null ? existing.metadata : {};
+        const {
+            completedItems,
+            inProgressItems,
+            obstacleItems,
+            tomorrowPlans,
+            content
+        } = req.body || {};
+
+        const nextMeta = {
+            ...oldMeta,
+            ...(Array.isArray(completedItems) ? { completedItems } : {}),
+            ...(Array.isArray(inProgressItems) ? { inProgressItems } : {}),
+            ...(Array.isArray(obstacleItems) ? { obstacleItems } : {}),
+            ...(Array.isArray(tomorrowPlans) ? { tomorrowPlans } : {})
+        };
+
+        const lines = [];
+        const cList = Array.isArray(nextMeta.completedItems) ? nextMeta.completedItems : [];
+        const pList = Array.isArray(nextMeta.inProgressItems) ? nextMeta.inProgressItems : [];
+        const oList = Array.isArray(nextMeta.obstacleItems) ? nextMeta.obstacleItems : [];
+        if (cList.length > 0) lines.push(`Selesai: ${cList.map((i) => i.title || i.text).filter(Boolean).join('; ')}`);
+        if (pList.length > 0) lines.push(`Progres: ${pList.map((i) => i.title || i.text).filter(Boolean).join('; ')}`);
+        if (oList.length > 0) lines.push(`Kendala: ${oList.map((i) => i.title || i.obstacleNote).filter(Boolean).join('; ')}`);
+
+        const updated = await prisma.personnelReport.update({
+            where: { id: reportId },
+            data: {
+                metadata: nextMeta,
+                content: content !== undefined ? String(content) : (lines.join('\n') || existing.content || '-')
+            }
+        });
+
+        res.json({ success: true, report: updated });
+    } catch (error) {
+        console.error('[updateExistingReport] Error:', error);
+        res.status(500).json({ error: error.message || 'Gagal memperbarui laporan.' });
+    }
+};
+
+/**
  * PUT /api/laporan/:id/verify
  * Kabid review & feedback on staff daily report.
  */

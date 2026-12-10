@@ -1,0 +1,1621 @@
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+    ClipboardList, Zap, Plus, Trash2, Edit3, Camera, Loader2,
+    CheckCircle2, AlertTriangle, Calendar, Save, X, Image as ImageIcon,
+    Sparkles, ShieldCheck, Check, XCircle
+} from 'lucide-react';
+import dayjs from 'dayjs';
+import isoWeek from 'dayjs/plugin/isoWeek';
+import api from '../../../lib/axios';
+import { getMediaUrl } from '../../../lib/media';
+
+dayjs.extend(isoWeek);
+
+const FREQUENCIES = [
+    { value: 'HARIAN', label: 'Harian (Akumulatif Pekanan)' },
+    { value: 'MINGGUAN', label: 'Mingguan' },
+    { value: 'SESUAI_KEBUTUHAN', label: 'Sesuai Kebutuhan (On-Demand)' },
+    { value: 'BULANAN', label: 'Bulanan' },
+    { value: 'TRIWULAN', label: 'Triwulan' },
+    { value: 'TAHUNAN', label: 'Tahunan' }
+];
+
+const METRIC_TYPES = [
+    { value: 'JUMLAH', label: 'Jumlah / Kuantitas (mis. 16 Warid)', placeholderVal: '1', placeholderTarget: '20 Warid' },
+    { value: 'SUDAH_BELUM', label: 'Sudah / Belum', placeholderVal: 'Sudah', placeholderTarget: 'Selesai' },
+    { value: 'PERSENTASE', label: 'Persentase (0% - 100%)', placeholderVal: '60%', placeholderTarget: '100%' },
+    { value: 'SLA_WAKTU', label: 'Ketepatan Jadwal / SLA', placeholderVal: 'Tepat Waktu', placeholderTarget: 'Sesuai Jadwal' },
+    { value: 'KONDISI', label: 'Skor Kondisi (Layak / Perlu Perbaikan)', placeholderVal: 'Layak', placeholderTarget: 'Layak Pakai' }
+];
+
+const REQUEST_SOURCES = [
+    { value: 'TIKET_UNIT', label: 'Tiket Laporan Unit' },
+    { value: 'KEPALA_BIDANG', label: 'Kepala Bidang' },
+    { value: 'PENGURUS', label: 'Pengurus Yayasan' },
+    { value: 'KEJADIAN_LAPANGAN', label: 'Kejadian Lapangan' },
+    { value: 'LAINNYA', label: 'Lainnya' }
+];
+
+const PRIORITIES = [
+    { value: 'MENDESAK', label: 'Mendesak', cls: 'bg-rose-100 text-rose-700 border-rose-200' },
+    { value: 'PENTING', label: 'Penting', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
+    { value: 'BIASA', label: 'Biasa', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
+];
+
+const INCIDENTAL_STATUSES = [
+    { value: 'BARU', label: 'Baru', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+    { value: 'DIPROSES', label: 'Diproses (%)', cls: 'bg-blue-100 text-blue-700 border-blue-200' },
+    { value: 'SELESAI', label: 'Selesai', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+    { value: 'MENUNGGU_KEPUTUSAN', label: 'Menunggu Keputusan / Pihak Lain', cls: 'bg-rose-100 text-rose-700 border-rose-200' }
+];
+
+function getDefaultWeek(refDate = null) {
+    const mon = (refDate ? dayjs(refDate) : dayjs()).startOf('isoWeek');
+    const fri = mon.add(4, 'day');
+    return {
+        periodStart: mon.format('YYYY-MM-DD'),
+        periodEnd: fri.format('YYYY-MM-DD')
+    };
+}
+
+export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLightboxPhoto, effectiveDate = null }) {
+    const defWeek = getDefaultWeek(effectiveDate);
+    const [periodStart, setPeriodStart] = useState(defWeek.periodStart);
+    const [periodEnd, setPeriodEnd] = useState(defWeek.periodEnd);
+    const isFriday = dayjs(effectiveDate || undefined).day() === 5;
+
+    useEffect(() => {
+        if (!effectiveDate) return;
+        const nextWeek = getDefaultWeek(effectiveDate);
+        setPeriodStart(nextWeek.periodStart);
+        setPeriodEnd(nextWeek.periodEnd);
+    }, [effectiveDate]);
+    const [routines, setRoutines] = useState([]);
+    const [incidentals, setIncidentals] = useState([]);
+    const [obstacles, setObstacles] = useState([]);
+    const [nextWeekPlans, setNextWeekPlans] = useState([]);
+    const [routineTemplates, setRoutineTemplates] = useState([]);
+    const [loading, setLoading] = useState(true);
+
+    // Template Management Modal
+    const [showTemplateModal, setShowTemplateModal] = useState(false);
+    const [templateForm, setTemplateForm] = useState({
+        title: '',
+        targetDescription: '',
+        frequency: 'MINGGUAN',
+        metricType: 'JUMLAH',
+        metricTarget: ''
+    });
+    const [savingTemplate, setSavingTemplate] = useState(false);
+
+    // Routine Modal
+    const [showRoutineModal, setShowRoutineModal] = useState(false);
+    const [editingRoutine, setEditingRoutine] = useState(null);
+    const [routineForm, setRoutineForm] = useState({
+        templateId: '',
+        title: '',
+        targetDescription: '',
+        frequency: 'MINGGUAN',
+        metricType: 'JUMLAH',
+        metricValue: '',
+        metricTarget: '',
+        status: 'ON_PROGRESS',
+        notes: '',
+        entryDate: effectiveDate || dayjs().format('YYYY-MM-DD'),
+        photo: null,
+        photoPreview: null
+    });
+    const [savingRoutine, setSavingRoutine] = useState(false);
+
+    // Incidental Modal
+    const [showIncidentalModal, setShowIncidentalModal] = useState(false);
+    const [editingIncidental, setEditingIncidental] = useState(null);
+    const [incidentalForm, setIncidentalForm] = useState({
+        requestSource: 'KEJADIAN_LAPANGAN',
+        summary: '',
+        priority: 'PENTING',
+        status: 'BARU',
+        progressPercent: 0,
+        notes: '',
+        photo: null,
+        photoPreview: null
+    });
+    const [savingIncidental, setSavingIncidental] = useState(false);
+
+    // Obstacle Modal
+    const [showObstacleModal, setShowObstacleModal] = useState(false);
+    const [editingObstacle, setEditingObstacle] = useState(null);
+    const [obstacleForm, setObstacleForm] = useState({
+        obstacle: '',
+        impact: '',
+        actionTaken: '',
+        supportNeeded: '',
+        status: 'OPEN'
+    });
+    const [savingObstacle, setSavingObstacle] = useState(false);
+
+    // Next Week Plan Modal
+    const [showNextWeekModal, setShowNextWeekModal] = useState(false);
+    const [editingNextWeekPlan, setEditingNextWeekPlan] = useState(null);
+    const [nextWeekForm, setNextWeekForm] = useState({
+        category: 'Non Proyek',
+        activityName: '',
+        target: '',
+        estimatedFinish: ''
+    });
+    const [savingNextWeek, setSavingNextWeek] = useState(false);
+
+    const fetchActivities = useCallback(async () => {
+        setLoading(true);
+        try {
+            const res = await api.get('/weekly-sarana/non-project', {
+                params: { periodStart, periodEnd }
+            });
+            setRoutines(res.data?.routines || []);
+            setIncidentals(res.data?.incidentals || []);
+            setObstacles(res.data?.obstacles || []);
+            setNextWeekPlans(res.data?.nextWeekPlans || []);
+            setRoutineTemplates(res.data?.routineTemplates || []);
+        } catch (err) {
+            console.error('Failed to fetch non-project activities:', err);
+        } finally {
+            setLoading(false);
+        }
+    }, [periodStart, periodEnd]);
+
+    useEffect(() => {
+        fetchActivities();
+    }, [fetchActivities]);
+
+    const approvedTemplates = useMemo(
+        () => routineTemplates.filter((t) => t.approvalStatus === 'APPROVED'),
+        [routineTemplates]
+    );
+    const pendingTemplatesCount = useMemo(
+        () => routineTemplates.filter((t) => t.approvalStatus === 'PENDING_ACC').length,
+        [routineTemplates]
+    );
+
+    // --- Next Week Plan Handlers ---
+    const openCreateNextWeek = () => {
+        setEditingNextWeekPlan(null);
+        setNextWeekForm({
+            category: 'Non Proyek',
+            activityName: '',
+            target: '',
+            estimatedFinish: ''
+        });
+        setShowNextWeekModal(true);
+    };
+
+    const openEditNextWeek = (plan) => {
+        setEditingNextWeekPlan(plan);
+        setNextWeekForm({
+            category: plan.category || 'Non Proyek',
+            activityName: plan.activityName || '',
+            target: plan.target || '',
+            estimatedFinish: plan.estimatedFinish || ''
+        });
+        setShowNextWeekModal(true);
+    };
+
+    const handleSaveNextWeek = async (e) => {
+        e.preventDefault();
+        if (savingNextWeek) return;
+        setSavingNextWeek(true);
+        try {
+            const payload = { ...nextWeekForm, periodStart, periodEnd };
+            if (editingNextWeekPlan) {
+                await api.put(`/weekly-sarana/next-week-plans/${editingNextWeekPlan.id}`, payload);
+            } else {
+                await api.post('/weekly-sarana/next-week-plans', payload);
+            }
+            setShowNextWeekModal(false);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan rencana pekan depan.');
+        } finally {
+            setSavingNextWeek(false);
+        }
+    };
+
+    const handleDeleteNextWeek = async (id) => {
+        if (!window.confirm('Hapus rencana kerja pekan depan ini?')) return;
+        try {
+            await api.delete(`/weekly-sarana/next-week-plans/${id}`);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menghapus rencana pekan depan.');
+        }
+    };
+
+    // --- Template Handlers ---
+    const handleCreateTemplate = async (e) => {
+        e.preventDefault();
+        if (savingTemplate) return;
+        setSavingTemplate(true);
+        try {
+            await api.post('/weekly-sarana/routine-templates', templateForm);
+            setTemplateForm({ title: '', targetDescription: '', frequency: 'MINGGUAN', metricType: 'JUMLAH', metricTarget: '' });
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan usulan template.');
+        } finally {
+            setSavingTemplate(false);
+        }
+    };
+
+    const handleReviewTemplate = async (tplId, decision) => {
+        let rejectionNote = '';
+        if (decision === 'REJECTED') {
+            rejectionNote = prompt('Masukkan alasan penolakan template:') || '';
+        }
+        try {
+            await api.post(`/weekly-sarana/routine-templates/${tplId}/review`, {
+                approvalStatus: decision,
+                rejectionNote
+            });
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal memproses review template.');
+        }
+    };
+
+    const handleDeleteTemplate = async (tplId) => {
+        if (!window.confirm('Hapus template kegiatan rutin ini?')) return;
+        try {
+            await api.delete(`/weekly-sarana/routine-templates/${tplId}`);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menghapus template.');
+        }
+    };
+
+    // --- Routine Handlers ---
+    const findUnfinishedRoutineForTemplate = (tplId) => {
+        if (!tplId) return null;
+        return routines.find(
+            (r) =>
+                String(r.templateId) === String(tplId) &&
+                r.status !== 'SELESAI' &&
+                (isKabid || Number(r.createdById) === Number(user?.id))
+        );
+    };
+
+    const openCreateRoutine = (preselectedTpl = null) => {
+        if (preselectedTpl) {
+            const unfinished = findUnfinishedRoutineForTemplate(preselectedTpl.id);
+            if (unfinished) {
+                openEditRoutine(unfinished, true);
+                return;
+            }
+        }
+        setEditingRoutine(null);
+        const tplFreq = preselectedTpl?.frequency || 'MINGGUAN';
+        const tplMetricType = preselectedTpl?.metricType || 'JUMLAH';
+        const tplMetricTarget =
+            preselectedTpl?.metricTarget ||
+            (tplFreq === 'SESUAI_KEBUTUHAN' ? 'Sesuai Permintaan' : tplMetricType === 'PERSENTASE' ? '100%' : '');
+        setRoutineForm({
+            templateId: preselectedTpl ? String(preselectedTpl.id) : '',
+            title: preselectedTpl?.title || '',
+            targetDescription: preselectedTpl?.targetDescription || '',
+            frequency: tplFreq,
+            metricType: tplMetricType,
+            metricValue: '',
+            metricTarget: tplMetricTarget,
+            status: tplFreq === 'SESUAI_KEBUTUHAN' ? 'SELESAI' : 'ON_PROGRESS',
+            notes: '',
+            entryDate: effectiveDate || dayjs().format('YYYY-MM-DD'),
+            photo: null,
+            photoPreview: null
+        });
+        setShowRoutineModal(true);
+    };
+
+    const openEditRoutine = (r, advanceDateToToday = false) => {
+        const shouldUseToday = advanceDateToToday || Boolean(r.isCarryOver);
+        setEditingRoutine(r);
+        setRoutineForm({
+            templateId: r.templateId ? String(r.templateId) : '',
+            title: r.title || '',
+            targetDescription: r.targetDescription || '',
+            frequency: r.frequency || 'MINGGUAN',
+            metricType: r.metricType || 'JUMLAH',
+            metricValue: r.metricValue || '',
+            metricTarget: r.metricTarget || (r.metricType === 'PERSENTASE' ? '100%' : ''),
+            status: r.status || 'ON_PROGRESS',
+            notes: r.notes || '',
+            entryDate: shouldUseToday
+                ? (effectiveDate || dayjs().format('YYYY-MM-DD'))
+                : (r.entryDate || effectiveDate || dayjs().format('YYYY-MM-DD')),
+            photo: null,
+            photoPreview: r.photoUrl ? getMediaUrl(r.photoUrl) : null
+        });
+        setShowRoutineModal(true);
+    };
+
+    const handleSelectTemplateInForm = (tplId) => {
+        if (!tplId) {
+            setRoutineForm((prev) => ({ ...prev, templateId: '' }));
+            return;
+        }
+        const unfinished = findUnfinishedRoutineForTemplate(tplId);
+        if (unfinished) {
+            openEditRoutine(unfinished, true);
+            return;
+        }
+        const found = approvedTemplates.find((t) => String(t.id) === String(tplId));
+        if (found) {
+            setRoutineForm((prev) => ({
+                ...prev,
+                templateId: String(found.id),
+                title: found.title,
+                targetDescription: found.targetDescription,
+                frequency: found.frequency,
+                metricType: found.metricType,
+                status: found.frequency === 'SESUAI_KEBUTUHAN' ? 'SELESAI' : prev.status,
+                metricTarget: found.metricTarget || (found.frequency === 'SESUAI_KEBUTUHAN' ? 'Sesuai Permintaan' : found.metricType === 'PERSENTASE' ? '100%' : '')
+            }));
+        }
+    };
+
+    const handleSaveRoutine = async (e) => {
+        e.preventDefault();
+        if (savingRoutine) return;
+        setSavingRoutine(true);
+        try {
+            const fd = new FormData();
+            if (routineForm.templateId) fd.append('templateId', routineForm.templateId);
+            fd.append('title', routineForm.title);
+            fd.append('targetDescription', routineForm.targetDescription);
+            fd.append('frequency', routineForm.frequency);
+            fd.append('metricType', routineForm.metricType);
+            fd.append('metricValue', routineForm.metricValue);
+            fd.append('metricTarget', routineForm.metricTarget);
+            fd.append('status', routineForm.status);
+            fd.append('notes', routineForm.notes || '');
+            if (routineForm.entryDate) {
+                fd.append('entryDate', routineForm.entryDate);
+            }
+            fd.append('periodStart', periodStart);
+            fd.append('periodEnd', periodEnd);
+            if (routineForm.photo) fd.append('photo', routineForm.photo);
+
+            if (editingRoutine) {
+                await api.put(`/weekly-sarana/routines/${editingRoutine.id}`, fd, {
+                    headers: { 'Content-Type': 'multipart/form-data' }
+                });
+            } else {
+                await api.post('/weekly-sarana/routines', fd, {
+                    headers: { 'Content-Type': 'multipart/form-data' }
+                });
+            }
+            setShowRoutineModal(false);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan kegiatan rutin.');
+        } finally {
+            setSavingRoutine(false);
+        }
+    };
+
+    const handleDeleteRoutine = async (id) => {
+        if (!window.confirm('Hapus kegiatan rutin ini?')) return;
+        try {
+            await api.delete(`/weekly-sarana/routines/${id}`);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menghapus kegiatan rutin.');
+        }
+    };
+
+    // --- Incidental Handlers ---
+    const openCreateIncidental = () => {
+        setEditingIncidental(null);
+        setIncidentalForm({
+            requestSource: 'KEJADIAN_LAPANGAN',
+            summary: '',
+            priority: 'PENTING',
+            status: 'BARU',
+            progressPercent: 0,
+            notes: '',
+            photo: null,
+            photoPreview: null
+        });
+        setShowIncidentalModal(true);
+    };
+
+    const openEditIncidental = (inc) => {
+        setEditingIncidental(inc);
+        setIncidentalForm({
+            requestSource: inc.requestSource || 'KEJADIAN_LAPANGAN',
+            summary: inc.summary || '',
+            priority: inc.priority || 'PENTING',
+            status: inc.status || 'BARU',
+            progressPercent: inc.progressPercent || 0,
+            notes: inc.notes || '',
+            photo: null,
+            photoPreview: inc.photoUrl ? getMediaUrl(inc.photoUrl) : null
+        });
+        setShowIncidentalModal(true);
+    };
+
+    const handleSaveIncidental = async (e) => {
+        e.preventDefault();
+        if (savingIncidental) return;
+        setSavingIncidental(true);
+        try {
+            const fd = new FormData();
+            fd.append('requestSource', incidentalForm.requestSource);
+            fd.append('summary', incidentalForm.summary);
+            fd.append('priority', incidentalForm.priority);
+            fd.append('notes', incidentalForm.notes || '');
+            fd.append('status', incidentalForm.status);
+            fd.append('progressPercent', incidentalForm.progressPercent);
+            fd.append('periodStart', periodStart);
+            fd.append('periodEnd', periodEnd);
+            if (incidentalForm.photo) fd.append('photo', incidentalForm.photo);
+
+            if (editingIncidental) {
+                await api.put(`/weekly-sarana/incidentals/${editingIncidental.id}`, fd, {
+                    headers: { 'Content-Type': 'multipart/form-data' }
+                });
+            } else {
+                await api.post('/weekly-sarana/incidentals', fd, {
+                    headers: { 'Content-Type': 'multipart/form-data' }
+                });
+            }
+            setShowIncidentalModal(false);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan kegiatan insidentil.');
+        } finally {
+            setSavingIncidental(false);
+        }
+    };
+
+    const handleDeleteIncidental = async (id) => {
+        if (!window.confirm('Hapus kegiatan insidentil ini?')) return;
+        try {
+            await api.delete(`/weekly-sarana/incidentals/${id}`);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menghapus kegiatan insidentil.');
+        }
+    };
+
+    // --- Obstacle (Kendala) Handlers ---
+    const openCreateObstacle = () => {
+        setEditingObstacle(null);
+        setObstacleForm({ obstacle: '', impact: '', actionTaken: '', supportNeeded: '', status: 'OPEN' });
+        setShowObstacleModal(true);
+    };
+
+    const openEditObstacle = (obs) => {
+        setEditingObstacle(obs);
+        setObstacleForm({
+            obstacle: obs.obstacle || '',
+            impact: obs.impact || '',
+            actionTaken: obs.actionTaken || '',
+            supportNeeded: obs.supportNeeded || '',
+            status: obs.status || 'OPEN'
+        });
+        setShowObstacleModal(true);
+    };
+
+    const handleSaveObstacle = async (e) => {
+        e.preventDefault();
+        if (savingObstacle) return;
+        setSavingObstacle(true);
+        try {
+            const payload = { ...obstacleForm, periodStart, periodEnd };
+            if (editingObstacle) {
+                await api.put(`/weekly-sarana/obstacles/${editingObstacle.id}`, payload);
+            } else {
+                await api.post('/weekly-sarana/obstacles', payload);
+            }
+            setShowObstacleModal(false);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan kendala.');
+        } finally {
+            setSavingObstacle(false);
+        }
+    };
+
+    const handleDeleteObstacle = async (id) => {
+        if (!window.confirm('Hapus catatan kendala ini?')) return;
+        try {
+            await api.delete(`/weekly-sarana/obstacles/${id}`);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menghapus kendala.');
+        }
+    };
+
+    const activeMetricMeta = METRIC_TYPES.find((m) => m.value === routineForm.metricType) || METRIC_TYPES[0];
+
+    return (
+        <div className="space-y-5">
+            {/* Period Filter & Template Button Header */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                    <h2 className="text-base sm:text-lg font-black text-slate-800 flex items-center gap-2">
+                        <ClipboardList size={20} className="text-indigo-600" />
+                        Kegiatan Non Proyek (Rutin, Insidentil &amp; Kendala)
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                        Entri harian pada template yang sama otomatis terakumulasi di Laporan Pekanan hari Jumat. Pastikan terisi sebelum <b>Jumat pukul 11:00 WIB</b>.
+                    </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setShowTemplateModal(true)}
+                        className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                        <Sparkles size={14} />
+                        <span>Template Rutin</span>
+                        {pendingTemplatesCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                                {pendingTemplatesCount} ACC
+                            </span>
+                        )}
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 p-1.5 rounded-xl text-xs">
+                        <Calendar size={14} className="text-slate-400 ml-1" />
+                        <input
+                            type="date"
+                            value={periodStart}
+                            onChange={(e) => setPeriodStart(e.target.value)}
+                            className="bg-transparent font-bold text-slate-700 outline-none"
+                        />
+                        <span className="text-slate-400 font-bold">s/d</span>
+                        <input
+                            type="date"
+                            value={periodEnd}
+                            onChange={(e) => setPeriodEnd(e.target.value)}
+                            className="bg-transparent font-bold text-slate-700 outline-none"
+                        />
+                    </div>
+                </div>
+            </div>
+
+            {/* Quick Approved Template Bar (1-Click Isi + Period Status Bulanan/Triwulan/Tahunan) */}
+            {approvedTemplates.length > 0 && (
+                <div className="bg-white rounded-2xl border border-indigo-100 p-3.5 shadow-2xs space-y-2">
+                    <div className="text-[11px] font-black uppercase text-indigo-800 flex items-center gap-1.5">
+                        <ShieldCheck size={14} className="text-indigo-600" />
+                        Template Rutin Disetujui Kabid (Klik untuk isi cepat):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                        {approvedTemplates.map((tpl) => (
+                            <button
+                                key={tpl.id}
+                                type="button"
+                                onClick={() => openCreateRoutine(tpl)}
+                                className="px-2.5 py-1.5 bg-indigo-50/70 hover:bg-indigo-100 border border-indigo-200 rounded-xl text-[11px] font-bold text-indigo-900 flex items-center gap-1.5 cursor-pointer transition"
+                            >
+                                <Plus size={12} className="text-indigo-600" />
+                                <span>{tpl.title}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-white text-[9px] font-black text-slate-600 border border-slate-200">
+                                    {tpl.frequency}
+                                </span>
+                                {tpl.periodStatus && (
+                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black ${
+                                        tpl.periodStatus === 'SELESAI'
+                                            ? 'bg-emerald-100 text-emerald-700'
+                                            : tpl.periodStatus === 'ON_PROGRESS'
+                                                ? 'bg-blue-100 text-blue-700'
+                                                : 'bg-amber-100 text-amber-800'
+                                    }`}>
+                                        {tpl.periodStatus === 'SELESAI' ? 'Periode Ini: Selesai' : tpl.periodStatus === 'ON_PROGRESS' ? 'Periode Ini: Proses' : 'Periode Ini: Belum'}
+                                    </span>
+                                )}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+            )}
+
+            {loading ? (
+                <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-2 text-slate-400">
+                    <Loader2 className="animate-spin text-indigo-600" size={28} />
+                    <span className="text-xs font-semibold">Memuat kegiatan non proyek...</span>
+                </div>
+            ) : (
+                <>
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+                        {/* SECTION 1: PEKERJAAN RUTIN */}
+                        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden">
+                            <div className="px-4 sm:px-5 py-3.5 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-2">
+                                <div>
+                                    <h3 className="text-sm font-black text-emerald-900 flex items-center gap-1.5">
+                                        <CheckCircle2 size={16} className="text-emerald-600" />
+                                        Pekerjaan Rutin ({routines.length})
+                                    </h3>
+                                    <p className="text-[11px] text-emerald-700">Target rutin, frekuensi, ukuran capaian &amp; foto bukti.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => openCreateRoutine(null)}
+                                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
+                                >
+                                    <Plus size={14} /> Tambah Rutin
+                                </button>
+                            </div>
+
+                            <div className="p-4 space-y-3">
+                                {routines.length === 0 ? (
+                                    <p className="text-xs text-slate-400 text-center py-6">Belum ada kegiatan rutin pada periode ini.</p>
+                                ) : (
+                                    routines.map((r) => {
+                                        const canModify = isKabid || Number(r.createdById) === Number(user?.id);
+                                        const freqLabel = FREQUENCIES.find((f) => f.value === r.frequency)?.label || r.frequency;
+                                        return (
+                                            <div key={r.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <div>
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <span className="font-bold text-sm text-slate-800">{r.title}</span>
+                                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                                                {freqLabel}
+                                                            </span>
+                                                            {r.entryDate && (
+                                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                                                    Tgl: {dayjs(r.entryDate).format('DD MMM')}
+                                                                </span>
+                                                            )}
+                                                            {r.isCarryOver && (
+                                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                                                    Lanjutan (Belum Capai Target)
+                                                                </span>
+                                                            )}
+                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                                r.status === 'SELESAI'
+                                                                    ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                                                    : r.status === 'BELUM'
+                                                                        ? 'bg-rose-100 text-rose-700 border-rose-200'
+                                                                        : 'bg-blue-100 text-blue-700 border-blue-200'
+                                                            }`}>
+                                                                {r.status === 'SELESAI' ? 'Selesai' : r.status === 'BELUM' ? 'Belum' : 'On Progress'}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-xs text-slate-600 mt-1">
+                                                            <b>Target:</b> {r.targetDescription}
+                                                        </p>
+                                                        {(r.metricValue || r.metricTarget) && (
+                                                            <p className="text-xs text-slate-700 mt-0.5">
+                                                                <b>Ukuran ({r.metricType}):</b> {r.metricValue || '-'} {r.metricTarget ? `/ ${r.metricTarget}` : ''}
+                                                            </p>
+                                                        )}
+                                                        {r.notes && (
+                                                            <p className="text-xs text-slate-600 mt-0.5 italic">
+                                                                <b>Catatan:</b> {r.notes}
+                                                            </p>
+                                                        )}
+                                                        <p className="text-[10px] text-slate-400 mt-1">Diisi oleh: {r.createdByName || '-'}</p>
+                                                    </div>
+
+                                                    {canModify && (
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditRoutine(r)}
+                                                                className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg cursor-pointer"
+                                                            >
+                                                                <Edit3 size={14} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDeleteRoutine(r.id)}
+                                                                className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {r.photoUrl && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setLightboxPhoto?.(getMediaUrl(r.photoUrl))}
+                                                        className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                                                    >
+                                                        <ImageIcon size={13} /> Lihat Foto Bukti
+                                                    </button>
+                                                )}
+                                            </div>
+                                        );
+                                    })
+                                )}
+                            </div>
+                        </div>
+
+                        {/* SECTION 2: PEKERJAAN INSIDENTIL */}
+                        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden">
+                            <div className="px-4 sm:px-5 py-3.5 bg-amber-50/70 border-b border-amber-100 flex items-center justify-between gap-2">
+                                <div>
+                                    <h3 className="text-sm font-black text-amber-900 flex items-center gap-1.5">
+                                        <Zap size={16} className="text-amber-600" />
+                                        Pekerjaan Insidentil ({incidentals.length})
+                                    </h3>
+                                    <p className="text-[11px] text-amber-800">Asal permintaan, prioritas, status/% atau menunggu keputusan.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={openCreateIncidental}
+                                    className="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
+                                >
+                                    <Plus size={14} /> Tambah Insidentil
+                                </button>
+                            </div>
+
+                            <div className="p-4 space-y-3">
+                                {incidentals.length === 0 ? (
+                                    <p className="text-xs text-slate-400 text-center py-6">Belum ada kegiatan insidentil pada periode ini.</p>
+                                ) : (
+                                    incidentals.map((inc) => {
+                                        const canModify = isKabid || Number(inc.createdById) === Number(user?.id);
+                                        const srcLabel = REQUEST_SOURCES.find((s) => s.value === inc.requestSource)?.label || inc.requestSource;
+                                        const prioMeta = PRIORITIES.find((p) => p.value === inc.priority) || PRIORITIES[1];
+                                        const stMeta = INCIDENTAL_STATUSES.find((s) => s.value === inc.status) || INCIDENTAL_STATUSES[0];
+                                        return (
+                                            <div key={inc.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <div className="space-y-1">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700">
+                                                                {srcLabel}
+                                                            </span>
+                                                            {r.isCarryOver && (
+                                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                                                    Lanjutan (Belum Capai Target)
+                                                                </span>
+                                                            )}
+                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${prioMeta.cls}`}>
+                                                                {prioMeta.label}
+                                                            </span>
+                                                            {r.isCarryOver && (
+                                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                                                    Lanjutan (Belum Capai Target)
+                                                                </span>
+                                                            )}
+                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${stMeta.cls}`}>
+                                                                {inc.status === 'DIPROSES' ? `Diproses (${inc.progressPercent || 0}%)` : stMeta.label}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-xs sm:text-sm font-semibold text-slate-800">{inc.summary}</p>
+                                                        {inc.notes && (
+                                                            <p className="text-xs text-slate-600 mt-0.5 italic">
+                                                                <b>Catatan:</b> {inc.notes}
+                                                            </p>
+                                                        )}
+                                                        <p className="text-[10px] text-slate-400">Diisi oleh: {inc.createdByName || '-'}</p>
+                                                    </div>
+
+                                                    {canModify && (
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditIncidental(inc)}
+                                                                className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg cursor-pointer"
+                                                            >
+                                                                <Edit3 size={14} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDeleteIncidental(inc.id)}
+                                                                className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {inc.photoUrl && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setLightboxPhoto?.(getMediaUrl(inc.photoUrl))}
+                                                        className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                                                    >
+                                                        <ImageIcon size={13} /> Lihat Foto Bukti
+                                                    </button>
+                                                )}
+                                            </div>
+                                        );
+                                    })
+                                )}
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* SECTION 3: KENDALA DAN DUKUNGAN YANG DIBUTUHKAN */}
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+                        <div className="px-4 sm:px-5 py-3.5 bg-rose-50/70 border-b border-rose-100 flex items-center justify-between gap-2">
+                            <div>
+                                <h3 className="text-sm font-black text-rose-900 flex items-center gap-1.5">
+                                    <AlertTriangle size={16} className="text-rose-600" />
+                                    Kendala &amp; Dukungan yang Dibutuhkan ({obstacles.length})
+                                </h3>
+                                <p className="text-[11px] text-rose-800">Otomatis masuk ke tabel Kendala di Laporan Pekanan Bidang Sarana.</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={openCreateObstacle}
+                                className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
+                            >
+                                <Plus size={14} /> Tambah Kendala
+                            </button>
+                        </div>
+
+                        <div className="p-4 space-y-3">
+                            {obstacles.length === 0 ? (
+                                <p className="text-xs text-slate-400 text-center py-5">Tidak ada kendala yang dilaporkan pada periode ini.</p>
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    {obstacles.map((obs) => {
+                                        const canModify = isKabid || Number(obs.createdById) === Number(user?.id);
+                                        return (
+                                            <div key={obs.id} className="p-3.5 rounded-xl border border-rose-200/70 bg-rose-50/20 space-y-1.5">
+                                                <div className="flex items-start justify-between gap-2">
+                                                    <div className="space-y-1 flex-1">
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                            obs.status === 'RESOLVED'
+                                                                ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                                                : 'bg-rose-100 text-rose-700 border-rose-200'
+                                                        }`}>
+                                                            {obs.status === 'RESOLVED' ? 'Tertangani' : 'Terbuka (Open)'}
+                                                        </span>
+                                                        <p className="text-xs sm:text-sm font-bold text-slate-800">{obs.obstacle}</p>
+                                                    </div>
+                                                    {canModify && (
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            <button type="button" onClick={() => openEditObstacle(obs)} className="p-1.5 text-slate-500 hover:text-blue-600 rounded-lg cursor-pointer"><Edit3 size={14} /></button>
+                                                            <button type="button" onClick={() => handleDeleteObstacle(obs.id)} className="p-1.5 text-slate-500 hover:text-rose-600 rounded-lg cursor-pointer"><Trash2 size={14} /></button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                {obs.impact && <p className="text-xs text-slate-600"><b>Dampak:</b> {obs.impact}</p>}
+                                                {obs.actionTaken && <p className="text-xs text-slate-600"><b>Tindakan:</b> {obs.actionTaken}</p>}
+                                                {obs.supportNeeded && <p className="text-xs text-rose-700 font-semibold"><b>Dukungan Dibutuhkan:</b> {obs.supportNeeded}</p>}
+                                                <p className="text-[10px] text-slate-400">Dilaporkan oleh: {obs.createdByName || '-'}</p>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* SECTION 4: RENCANA KERJA PEKAN DEPAN (MUNCUL HARI JUMAT SAJA) */}
+                    {isFriday && (
+                    <div className="bg-white rounded-2xl border border-indigo-200/80 shadow-2xs overflow-hidden">
+                        <div className="px-4 sm:px-5 py-3.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between gap-2">
+                            <div>
+                                <h3 className="text-sm font-black text-indigo-900 flex items-center gap-1.5">
+                                    <Calendar size={16} className="text-indigo-600" />
+                                    Rencana Kerja Pekan Depan ({nextWeekPlans.length})
+                                </h3>
+                                <p className="text-[11px] text-indigo-800">
+                                    Untuk kegiatan pekan depan di luar Proyek/Rutin (otomatis masuk Tabel 5 Laporan Pekanan hari Jumat).
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={openCreateNextWeek}
+                                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
+                            >
+                                <Plus size={14} /> Tambah Rencana
+                            </button>
+                        </div>
+
+                        <div className="p-4">
+                            {nextWeekPlans.length === 0 ? (
+                                <p className="text-xs text-slate-400 text-center py-5">
+                                    Belum ada rencana tambahan pekan depan. (Lanjutan Proyek &amp; Rutin aktif otomatis masuk ke Laporan Pekanan.)
+                                </p>
+                            ) : (
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-xs text-left border-collapse">
+                                        <thead>
+                                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                                                <th className="p-2.5 w-10">No</th>
+                                                <th className="p-2.5 w-32">Jenis</th>
+                                                <th className="p-2.5">Nama Kegiatan</th>
+                                                <th className="p-2.5">Target</th>
+                                                <th className="p-2.5 w-40">Perkiraan Selesai</th>
+                                                <th className="p-2.5 w-20 text-right">Aksi</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {nextWeekPlans.map((plan, idx) => {
+                                                const canModify = isKabid || Number(plan.createdById) === Number(user?.id);
+                                                return (
+                                                    <tr key={plan.id} className="hover:bg-slate-50/70">
+                                                        <td className="p-2.5 font-mono text-slate-400">{idx + 1}</td>
+                                                        <td className="p-2.5">
+                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                                plan.category === 'Proyek'
+                                                                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                                                    : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                            }`}>
+                                                                {plan.category}
+                                                            </span>
+                                                        </td>
+                                                        <td className="p-2.5 font-bold text-slate-800">
+                                                            {plan.activityName}
+                                                            <div className="text-[10px] font-normal text-slate-400">Oleh: {plan.createdByName || '-'}</div>
+                                                        </td>
+                                                        <td className="p-2.5 text-slate-600">{plan.target}</td>
+                                                        <td className="p-2.5 text-slate-700 font-medium">{plan.estimatedFinish || 'Pekan depan'}</td>
+                                                        <td className="p-2.5 text-right">
+                                                            {canModify && (
+                                                                <div className="inline-flex items-center gap-1">
+                                                                    <button type="button" onClick={() => openEditNextWeek(plan)} className="p-1 text-slate-500 hover:text-blue-600 rounded cursor-pointer"><Edit3 size={14} /></button>
+                                                                    <button type="button" onClick={() => handleDeleteNextWeek(plan.id)} className="p-1 text-slate-500 hover:text-rose-600 rounded cursor-pointer"><Trash2 size={14} /></button>
+                                                                </div>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                    )}
+                </>
+            )}
+
+            {/* Modal Rencana Kerja Pekan Depan */}
+            {showNextWeekModal && (
+                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden my-auto">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <div>
+                                <h3 className="text-base font-extrabold text-slate-800">
+                                    {editingNextWeekPlan ? 'Edit Rencana Pekan Depan' : 'Tambah Rencana Pekan Depan'}
+                                </h3>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    Otomatis masuk ke Tabel 5 Laporan Pekanan hari Jumat.
+                                </p>
+                            </div>
+                            <button type="button" onClick={() => setShowNextWeekModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer">
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSaveNextWeek} className="p-5 space-y-3.5">
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Jenis Kegiatan</label>
+                                <select
+                                    value={nextWeekForm.category}
+                                    onChange={(e) => setNextWeekForm({ ...nextWeekForm, category: e.target.value })}
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-indigo-500"
+                                >
+                                    <option value="Non Proyek">Non Proyek</option>
+                                    <option value="Proyek">Proyek</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Nama Kegiatan *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={nextWeekForm.activityName}
+                                    onChange={(e) => setNextWeekForm({ ...nextWeekForm, activityName: e.target.value })}
+                                    placeholder="Mis. Koordinasi Vendor Maintenance AC"
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target *</label>
+                                <textarea
+                                    rows={2}
+                                    required
+                                    value={nextWeekForm.target}
+                                    onChange={(e) => setNextWeekForm({ ...nextWeekForm, target: e.target.value })}
+                                    placeholder="Uraikan target yang ingin dicapai pekan depan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Perkiraan Selesai</label>
+                                <input
+                                    type="text"
+                                    value={nextWeekForm.estimatedFinish}
+                                    onChange={(e) => setNextWeekForm({ ...nextWeekForm, estimatedFinish: e.target.value })}
+                                    placeholder="Mis. Rabu pekan depan / 12 Des 2026"
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                                />
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowNextWeekModal(false)}
+                                    className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingNextWeek}
+                                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                    {savingNextWeek ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                    Simpan Rencana
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal Template Rutin & ACC Kabid */}
+            {showTemplateModal && (
+                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden my-auto">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <div>
+                                <h3 className="text-base font-extrabold text-slate-800">Template Kegiatan Rutin (ACC Kepala Bidang Sarana)</h3>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    Usulan template dari staff wajib di-ACC Kepala Bidang Sarana sebelum aktif digunakan.
+                                </p>
+                            </div>
+                            <button type="button" onClick={() => setShowTemplateModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700"><X size={18} /></button>
+                        </div>
+
+                        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+                            {/* Form Ajukan / Buat Template */}
+                            <form onSubmit={handleCreateTemplate} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+                                <h4 className="text-xs font-black uppercase text-slate-700">
+                                    {isKabid ? '+ Buat Template Rutin Baru (Langsung Aktif)' : '+ Ajukan Template Rutin Baru (Menunggu ACC Kabid)'}
+                                </h4>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <input
+                                        type="text"
+                                        required
+                                        value={templateForm.title}
+                                        onChange={(e) => setTemplateForm({ ...templateForm, title: e.target.value })}
+                                        placeholder="Nama kegiatan rutin..."
+                                        className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium outline-none"
+                                    />
+                                    <input
+                                        type="text"
+                                        required
+                                        value={templateForm.targetDescription}
+                                        onChange={(e) => setTemplateForm({ ...templateForm, targetDescription: e.target.value })}
+                                        placeholder="Target kegiatan..."
+                                        className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium outline-none"
+                                    />
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                    <select
+                                        value={templateForm.frequency}
+                                        onChange={(e) => {
+                                            const nextFreq = e.target.value;
+                                            setTemplateForm((prev) => ({
+                                                ...prev,
+                                                frequency: nextFreq,
+                                                metricTarget:
+                                                    nextFreq === 'SESUAI_KEBUTUHAN' && !prev.metricTarget
+                                                        ? 'Sesuai Permintaan'
+                                                        : prev.metricTarget
+                                            }));
+                                        }}
+                                        className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                    >
+                                        {FREQUENCIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                                    </select>
+                                    <select
+                                        value={templateForm.metricType}
+                                        onChange={(e) => {
+                                            const nextType = e.target.value;
+                                            const autoTarget =
+                                                nextType === 'PERSENTASE'
+                                                    ? '100%'
+                                                    : nextType === 'SUDAH_BELUM'
+                                                        ? 'Sudah'
+                                                        : '';
+                                            setTemplateForm({
+                                                ...templateForm,
+                                                metricType: nextType,
+                                                metricTarget: autoTarget
+                                            });
+                                        }}
+                                        className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                    >
+                                        {METRIC_TYPES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                                    </select>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={templateForm.metricTarget}
+                                        onChange={(e) => setTemplateForm({ ...templateForm, metricTarget: e.target.value })}
+                                        placeholder={templateForm.metricType === 'PERSENTASE' ? 'Target ukuran (mis. 100%) *' : 'Target ukuran (mis. 20 Warid / Sudah) *'}
+                                        className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs outline-none"
+                                    />
+                                </div>
+                                <div className="flex justify-end">
+                                    <button
+                                        type="submit"
+                                        disabled={savingTemplate}
+                                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                    >
+                                        {savingTemplate ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                                        <span>{isKabid ? 'Simpan & Aktifkan Template' : 'Ajukan ke Kabid'}</span>
+                                    </button>
+                                </div>
+                            </form>
+
+                            {/* Daftar Template */}
+                            <div className="space-y-2.5">
+                                <h4 className="text-xs font-black uppercase text-slate-600">Daftar Template ({routineTemplates.length})</h4>
+                                {routineTemplates.length === 0 ? (
+                                    <p className="text-xs text-slate-400 text-center py-4">Belum ada template kegiatan rutin.</p>
+                                ) : (
+                                    routineTemplates.map((tpl) => (
+                                        <div key={tpl.id} className="p-3.5 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                            <div className="space-y-1">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <span className="font-bold text-xs sm:text-sm text-slate-800">{tpl.title}</span>
+                                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">{tpl.frequency}</span>
+                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                        tpl.approvalStatus === 'APPROVED'
+                                                            ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                                            : tpl.approvalStatus === 'REJECTED'
+                                                                ? 'bg-rose-100 text-rose-700 border-rose-200'
+                                                                : 'bg-amber-100 text-amber-800 border-amber-200'
+                                                    }`}>
+                                                        {tpl.approvalStatus === 'APPROVED' ? 'Disetujui (ACC)' : tpl.approvalStatus === 'REJECTED' ? 'Ditolak' : 'Menunggu ACC Kabid'}
+                                                    </span>
+                                                </div>
+                                                <p className="text-xs text-slate-600">Target: {tpl.targetDescription} {tpl.metricTarget ? `(${tpl.metricTarget})` : ''}</p>
+                                                <p className="text-[10px] text-slate-400">Pengaju: {tpl.createdByName || '-'}</p>
+                                                {tpl.rejectionNote && <p className="text-[11px] text-rose-600 italic">Alasan ditolak: {tpl.rejectionNote}</p>}
+                                            </div>
+
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                                {isKabid && tpl.approvalStatus === 'PENDING_ACC' && (
+                                                    <>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleReviewTemplate(tpl.id, 'APPROVED')}
+                                                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                        >
+                                                            <Check size={13} /> ACC
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleReviewTemplate(tpl.id, 'REJECTED')}
+                                                            className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                        >
+                                                            <XCircle size={13} /> Tolak
+                                                        </button>
+                                                    </>
+                                                )}
+                                                {(isKabid || (Number(tpl.createdById) === Number(user?.id) && tpl.approvalStatus !== 'APPROVED')) && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDeleteTemplate(tpl.id)}
+                                                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
+                                                        title="Hapus Template"
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal Kegiatan Rutin */}
+            {showRoutineModal && (
+                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden my-auto">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <h3 className="text-base font-extrabold text-slate-800">
+                                {editingRoutine ? 'Edit Kegiatan Rutin' : 'Tambah Kegiatan Rutin'}
+                            </h3>
+                            <button type="button" onClick={() => setShowRoutineModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700">
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSaveRoutine} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
+                            {!editingRoutine && approvedTemplates.length > 0 && (
+                                <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl">
+                                    <label className="block text-[11px] font-bold text-indigo-900 uppercase mb-1">
+                                        Pilih Template Rutin (Disetujui Kabid)
+                                    </label>
+                                    <select
+                                        value={routineForm.templateId}
+                                        onChange={(e) => handleSelectTemplateInForm(e.target.value)}
+                                        className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-lg text-xs font-bold outline-none"
+                                    >
+                                        <option value="">-- Input Manual / Pilih Template --</option>
+                                        {approvedTemplates.map((t) => (
+                                            <option key={t.id} value={t.id}>
+                                                {t.title} ({t.frequency})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Nama Kegiatan *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={routineForm.title}
+                                    onChange={(e) => setRoutineForm({ ...routineForm, title: e.target.value })}
+                                    placeholder="Mis. Proses Pesanan Wali Murid / Service AC Unit"
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Kegiatan Rutin *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={routineForm.targetDescription}
+                                    onChange={(e) => setRoutineForm({ ...routineForm, targetDescription: e.target.value })}
+                                    placeholder="Mis. Status pesanan warid siap diambil"
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Frekuensi</label>
+                                    <select
+                                        value={routineForm.frequency}
+                                        onChange={(e) => setRoutineForm({ ...routineForm, frequency: e.target.value })}
+                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                    >
+                                        {FREQUENCIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Status</label>
+                                    <select
+                                        value={routineForm.status}
+                                        onChange={(e) => setRoutineForm({ ...routineForm, status: e.target.value })}
+                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                    >
+                                        <option value="ON_PROGRESS">On Progress</option>
+                                        <option value="SELESAI">Selesai</option>
+                                        <option value="BELUM">Belum</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            {(routineForm.frequency === 'HARIAN' || routineForm.frequency === 'SESUAI_KEBUTUHAN') && (
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Tanggal Catatan Harian (Akumulatif ke Jumat)</label>
+                                    <input
+                                        type="date"
+                                        value={routineForm.entryDate}
+                                        onChange={(e) => setRoutineForm({ ...routineForm, entryDate: e.target.value })}
+                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                    />
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Ukuran Laporan</label>
+                                <select
+                                    value={routineForm.metricType}
+                                    onChange={(e) => setRoutineForm({ ...routineForm, metricType: e.target.value })}
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                >
+                                    {METRIC_TYPES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                                </select>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Realisasi / Nilai</label>
+                                    <input
+                                        type="text"
+                                        value={routineForm.metricValue}
+                                        onChange={(e) => setRoutineForm({ ...routineForm, metricValue: e.target.value })}
+                                        placeholder={activeMetricMeta.placeholderVal}
+                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Ukuran</label>
+                                    <input
+                                        type="text"
+                                        value={routineForm.metricTarget}
+                                        onChange={(e) => setRoutineForm({ ...routineForm, metricTarget: e.target.value })}
+                                        placeholder={activeMetricMeta.placeholderTarget}
+                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                    />
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Keterangan / Catatan Kegiatan (Opsional)</label>
+                                <textarea
+                                    rows={2}
+                                    value={routineForm.notes}
+                                    onChange={(e) => setRoutineForm({ ...routineForm, notes: e.target.value })}
+                                    placeholder="Tambahkan keterangan atau catatan detail kegiatan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Bukti Foto (Opsional)</label>
+                                <label className="border-2 border-dashed border-slate-300 rounded-xl p-3 flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50 text-xs font-bold text-slate-600">
+                                    <Camera size={16} />
+                                    <span>{routineForm.photo ? routineForm.photo.name : 'Pilih / Ambil Foto Bukti'}</span>
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) => {
+                                            const f = e.target.files?.[0];
+                                            if (f) setRoutineForm({ ...routineForm, photo: f, photoPreview: URL.createObjectURL(f) });
+                                        }}
+                                    />
+                                </label>
+                                {routineForm.photoPreview && (
+                                    <img src={routineForm.photoPreview} alt="Preview" className="mt-2 h-24 rounded-xl object-cover border border-slate-200" />
+                                )}
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                                <button type="button" onClick={() => setShowRoutineModal(false)} className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer">
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingRoutine}
+                                    className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                >
+                                    {savingRoutine ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                    <span>Simpan</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal Kegiatan Insidentil */}
+            {showIncidentalModal && (
+                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden my-auto">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <h3 className="text-base font-extrabold text-slate-800">
+                                {editingIncidental ? 'Edit Kegiatan Insidentil' : 'Tambah Kegiatan Insidentil'}
+                            </h3>
+                            <button type="button" onClick={() => setShowIncidentalModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700">
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSaveIncidental} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Asal Permintaan</label>
+                                    <select
+                                        value={incidentalForm.requestSource}
+                                        onChange={(e) => setIncidentalForm({ ...incidentalForm, requestSource: e.target.value })}
+                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                    >
+                                        {REQUEST_SOURCES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Prioritas</label>
+                                    <select
+                                        value={incidentalForm.priority}
+                                        onChange={(e) => setIncidentalForm({ ...incidentalForm, priority: e.target.value })}
+                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                    >
+                                        {PRIORITIES.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Uraian Singkat *</label>
+                                <textarea
+                                    required
+                                    rows={3}
+                                    value={incidentalForm.summary}
+                                    onChange={(e) => setIncidentalForm({ ...incidentalForm, summary: e.target.value })}
+                                    placeholder="Jelaskan kegiatan atau penanganan insidentil..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Status</label>
+                                <select
+                                    value={incidentalForm.status}
+                                    onChange={(e) => {
+                                        const st = e.target.value;
+                                        setIncidentalForm((prev) => ({
+                                            ...prev,
+                                            status: st,
+                                            progressPercent: st === 'SELESAI' ? 100 : st === 'BARU' ? 0 : prev.progressPercent
+                                        }));
+                                    }}
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                >
+                                    {INCIDENTAL_STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                                </select>
+                            </div>
+
+                            {incidentalForm.status === 'DIPROSES' && (
+                                <div>
+                                    <div className="flex justify-between text-xs font-bold text-slate-600 mb-1">
+                                        <span>Persentase Proses</span>
+                                        <span className="text-blue-600">{incidentalForm.progressPercent}%</span>
+                                    </div>
+                                    <input
+                                        type="range"
+                                        min="0"
+                                        max="100"
+                                        step="5"
+                                        value={incidentalForm.progressPercent}
+                                        onChange={(e) => setIncidentalForm({ ...incidentalForm, progressPercent: parseInt(e.target.value, 10) })}
+                                        className="w-full accent-blue-600"
+                                    />
+                                </div>
+                            )}
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Keterangan / Catatan Kegiatan (Opsional)</label>
+                                <textarea
+                                    rows={2}
+                                    value={incidentalForm.notes}
+                                    onChange={(e) => setIncidentalForm({ ...incidentalForm, notes: e.target.value })}
+                                    placeholder="Tambahkan keterangan atau catatan tambahan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Foto Bukti (Opsional)</label>
+                                <label className="border-2 border-dashed border-slate-300 rounded-xl p-3 flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50 text-xs font-bold text-slate-600">
+                                    <Camera size={16} />
+                                    <span>{incidentalForm.photo ? incidentalForm.photo.name : 'Pilih / Ambil Foto Bukti'}</span>
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) => {
+                                            const f = e.target.files?.[0];
+                                            if (f) setIncidentalForm({ ...incidentalForm, photo: f, photoPreview: URL.createObjectURL(f) });
+                                        }}
+                                    />
+                                </label>
+                                {incidentalForm.photoPreview && (
+                                    <img src={incidentalForm.photoPreview} alt="Preview" className="mt-2 h-24 rounded-xl object-cover border border-slate-200" />
+                                )}
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                                <button type="button" onClick={() => setShowIncidentalModal(false)} className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer">
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingIncidental}
+                                    className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                >
+                                    {savingIncidental ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                    <span>Simpan</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal Input Kendala */}
+            {showObstacleModal && (
+                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden my-auto">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <h3 className="text-base font-extrabold text-slate-800">
+                                {editingObstacle ? 'Edit Kendala' : 'Tambah Kendala & Dukungan'}
+                            </h3>
+                            <button type="button" onClick={() => setShowObstacleModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700"><X size={18} /></button>
+                        </div>
+
+                        <form onSubmit={handleSaveObstacle} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Kendala *</label>
+                                <textarea
+                                    required
+                                    rows={2}
+                                    value={obstacleForm.obstacle}
+                                    onChange={(e) => setObstacleForm({ ...obstacleForm, obstacle: e.target.value })}
+                                    placeholder="Jelaskan kendala yang dihadapi..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-rose-500"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Dampak</label>
+                                <textarea
+                                    rows={2}
+                                    value={obstacleForm.impact}
+                                    onChange={(e) => setObstacleForm({ ...obstacleForm, impact: e.target.value })}
+                                    placeholder="Dampak terhadap pekerjaan / layanan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Tindakan yang Sudah Dilakukan</label>
+                                <textarea
+                                    rows={2}
+                                    value={obstacleForm.actionTaken}
+                                    onChange={(e) => setObstacleForm({ ...obstacleForm, actionTaken: e.target.value })}
+                                    placeholder="Upaya yang sudah dilakukan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Dukungan yang Dibutuhkan</label>
+                                <textarea
+                                    rows={2}
+                                    value={obstacleForm.supportNeeded}
+                                    onChange={(e) => setObstacleForm({ ...obstacleForm, supportNeeded: e.target.value })}
+                                    placeholder="Keputusan / anggaran / koordinasi yang dibutuhkan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Status Kendala</label>
+                                <select
+                                    value={obstacleForm.status}
+                                    onChange={(e) => setObstacleForm({ ...obstacleForm, status: e.target.value })}
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                >
+                                    <option value="OPEN">Terbuka (Open)</option>
+                                    <option value="RESOLVED">Tertangani (Resolved)</option>
+                                </select>
+                            </div>
+                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                                <button type="button" onClick={() => setShowObstacleModal(false)} className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer">
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingObstacle}
+                                    className="px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                >
+                                    {savingObstacle ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                    <span>Simpan Kendala</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

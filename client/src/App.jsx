@@ -15,6 +15,7 @@ import ProcurementForm from './pages/Procurement/ProcurementForm';
 import ProcurementDetail from './pages/Procurement/ProcurementDetail';
 import ProcurementHeadUnitApproval from './pages/Procurement/ProcurementHeadUnitApproval';
 import ProcurementAssignmentOrderSign from './pages/Procurement/ProcurementAssignmentOrderSign';
+import SikadProcurementPage from './pages/SikadProcurement';
 import MaintenanceList from './pages/MaintenanceList';
 import MaintenanceForm from './pages/MaintenanceForm';
 import MaintenanceDetail from './pages/MaintenanceDetail';
@@ -392,6 +393,7 @@ function App() {
           <Route path="procurements" element={<ProcurementList />} />
           <Route path="procurements/new" element={<ProcurementForm />} />
           <Route path="procurements/:id" element={<ProcurementDetail />} />
+          <Route path="sikad-procurements" element={<SikadProcurementPage />} />
           <Route path="vendors" element={<VendorManagement />} />
 
           {/* Redirect Modul Workshop lama ke Modul Workshop Baru (Unit 21) */}

@@ -15,27 +15,24 @@ const generateMOUNumber = async () => {
     const prefix = `MOU/`;
     const suffix = `/SRN/${monthToRoman(month)}/${year}`;
 
-    // Find all MOUs for the current year
-    const lastRecord = await prisma.officialResidenceMOU.findFirst({
+    // Find all MOUs for the current year to compute numeric max sequence
+    const yearRecords = await prisma.officialResidenceMOU.findMany({
         where: {
             mouNumber: {
                 startsWith: prefix,
                 endsWith: `/${year}`
             }
         },
-        orderBy: {
-            mouNumber: 'desc'
-        }
+        select: { mouNumber: true }
     });
 
     let nextSequence = 1;
-    if (lastRecord) {
-        // Example: MOU/001/SRN/IV/2026 -> parts: ["MOU", "001", "SRN", "IV", "2026"]
-        const parts = lastRecord.mouNumber.split('/');
+    for (const rec of yearRecords) {
+        const parts = String(rec.mouNumber || '').split('/');
         if (parts.length >= 3) {
-            const lastSeq = parseInt(parts[1]);
-            if (!isNaN(lastSeq)) {
-                nextSequence = lastSeq + 1;
+            const seq = parseInt(parts[1], 10);
+            if (!isNaN(seq) && seq >= nextSequence) {
+                nextSequence = seq + 1;
             }
         }
     }
@@ -44,9 +41,23 @@ const generateMOUNumber = async () => {
     return `${prefix}${sequence}${suffix}`;
 };
 
+// Auto-mark expired MOUs whose endDate has passed
+const syncExpiredMOUs = async () => {
+    const now = new Date();
+    await prisma.officialResidenceMOU.updateMany({
+        where: {
+            endDate: { lt: now },
+            status: { in: ['AKTIF', 'DIPERPANJANG'] }
+        },
+        data: { status: 'KADALUARSA' }
+    });
+};
+
 // --- DASHBOARD ---
 exports.getDashboardStats = async (req, res) => {
     try {
+        await syncExpiredMOUs();
+
         const totalUnits = await prisma.officialResidenceUnit.count();
         const occupiedUnits = await prisma.officialResidenceUnit.count({ where: { status: 'DITEMPATI' } });
         const vacantUnits = await prisma.officialResidenceUnit.count({ where: { status: 'KOSONG' } });
@@ -58,6 +69,15 @@ exports.getDashboardStats = async (req, res) => {
         
         const activeMOUs = await prisma.officialResidenceMOU.count({ 
             where: { status: { in: ['AKTIF', 'DIPERPANJANG'] } } 
+        });
+        const expiringMOUList = await prisma.officialResidenceMOU.findMany({
+            where: {
+                endDate: { lte: plus90Days },
+                status: { in: ['AKTIF', 'DIPERPANJANG', 'KADALUARSA'] }
+            },
+            include: { unit: { select: { code: true, name: true } } },
+            orderBy: { endDate: 'asc' },
+            take: 10
         });
         const expiringMOUs = await prisma.officialResidenceMOU.count({
             where: {
@@ -84,6 +104,7 @@ exports.getDashboardStats = async (req, res) => {
             activeMOUs,
             expiringMOUs,
             expiredMOUs,
+            expiringMOUList,
             activeMaintenance
         });
     } catch (error) {
@@ -109,15 +130,16 @@ exports.getAllUnits = async (req, res) => {
 exports.createUnit = async (req, res) => {
     try {
         const { code, blok, name, luas, lantai, status, facilities } = req.body;
+        const parsedLuas = luas !== undefined && luas !== '' && !isNaN(parseFloat(luas)) ? parseFloat(luas) : null;
         const unit = await prisma.officialResidenceUnit.create({
             data: {
-                code,
-                blok,
-                name,
-                luas: parseFloat(luas),
-                lantai: parseInt(lantai) || 1,
+                code: String(code || '').trim(),
+                blok: blok || null,
+                name: name || null,
+                luas: parsedLuas,
+                lantai: parseInt(lantai, 10) || 1,
                 status: status || 'KOSONG',
-                facilities: Array.isArray(facilities) ? facilities.join(',') : facilities
+                facilities: Array.isArray(facilities) ? facilities.join(',') : (facilities || null)
             }
         });
         res.json(unit);
@@ -129,16 +151,17 @@ exports.createUnit = async (req, res) => {
 exports.updateUnit = async (req, res) => {
     try {
         const { code, blok, name, luas, lantai, status, facilities } = req.body;
+        const parsedLuas = luas !== undefined && luas !== '' && !isNaN(parseFloat(luas)) ? parseFloat(luas) : null;
         const unit = await prisma.officialResidenceUnit.update({
-            where: { id: parseInt(req.params.id) },
+            where: { id: parseInt(req.params.id, 10) },
             data: {
-                code,
-                blok,
-                name,
-                luas: parseFloat(luas),
-                lantai: parseInt(lantai) || 1,
+                code: String(code || '').trim(),
+                blok: blok || null,
+                name: name || null,
+                luas: parsedLuas,
+                lantai: parseInt(lantai, 10) || 1,
                 status: status || 'KOSONG',
-                facilities: Array.isArray(facilities) ? facilities.join(',') : facilities
+                facilities: Array.isArray(facilities) ? facilities.join(',') : (facilities || null)
             }
         });
         res.json(unit);
@@ -345,8 +368,9 @@ exports.deleteMaintenance = async (req, res) => {
 // --- MOU ---
 exports.getAllMOUs = async (req, res) => {
     try {
+        await syncExpiredMOUs();
         const mous = await prisma.officialResidenceMOU.findMany({
-            include: { unit: { select: { code: true } } },
+            include: { unit: { select: { code: true, name: true } } },
             orderBy: { createdAt: 'desc' }
         });
         res.json(mous);
@@ -422,6 +446,52 @@ exports.updateMOU = async (req, res) => {
             }
         });
         res.json(mou);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
+exports.renewMOU = async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const { durationYears = 1 } = req.body || {};
+        const oldMou = await prisma.officialResidenceMOU.findUnique({ where: { id } });
+        if (!oldMou) return res.status(404).json({ error: 'MOU tidak ditemukan.' });
+
+        const years = Math.max(1, parseInt(durationYears, 10) || 1);
+        const startDate = new Date(oldMou.endDate) > new Date()
+            ? new Date(oldMou.endDate)
+            : new Date();
+        const endDate = new Date(startDate);
+        endDate.setFullYear(endDate.getFullYear() + years);
+
+        const newNumber = await generateMOUNumber();
+        const renewed = await prisma.$transaction(async (tx) => {
+            await tx.officialResidenceMOU.update({
+                where: { id },
+                data: { status: 'DIPERPANJANG' }
+            });
+            return tx.officialResidenceMOU.create({
+                data: {
+                    mouNumber: newNumber,
+                    unitId: oldMou.unitId,
+                    residentName: oldMou.residentName,
+                    residentPosition: oldMou.residentPosition,
+                    startDate,
+                    endDate,
+                    durationYears: years,
+                    status: 'AKTIF',
+                    rights: oldMou.rights,
+                    obligations: oldMou.obligations,
+                    notes: `Perpanjangan dari ${oldMou.mouNumber}`,
+                    signedDate: new Date(),
+                    signatureParty2: oldMou.signatureParty2
+                },
+                include: { unit: { select: { code: true, name: true } } }
+            });
+        });
+
+        res.json(renewed);
     } catch (error) {
         res.status(500).json({ error: error.message });
     }

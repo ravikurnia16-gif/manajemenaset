@@ -51,6 +51,7 @@ Respons `200 OK`:
         "trips": [
           {
             "id": "9a8b7c6d-1e2f-4a3b-8c9d-0e1f2a3b4c5d",
+            "driver_name": "Sopir Contoh",
             "service_type": "antar_pasien",
             "started_at": "2026-11-30T08:15:00+07:00",
             "finished_at": "2026-11-30T10:40:00+07:00",
@@ -86,6 +87,7 @@ Bila tidak ada ambulance aktif, `vehicles` berupa array kosong (`[]`). Ambulance
 | Field | Tipe | Keterangan |
 |---|---|---|
 | `id` | string (UUID) | ID perjalanan |
+| `driver_name` | string / null | Nama saat ini pada akun sopir yang tercatat untuk perjalanan ini. `null` bila akun tidak ditemukan. |
 | `service_type` | string | Jenis layanan: `antar_pasien`, `rujukan`, `pulang_rawat`, `jenazah`, atau `lainnya` |
 | `started_at` | string (RFC 3339) | Waktu berangkat dari pool |
 | `finished_at` | string (RFC 3339) / null | Waktu kembali ke pool |
@@ -103,7 +105,7 @@ Bila tidak ada ambulance aktif, `vehicles` berupa array kosong (`[]`). Ambulance
 - `last_km` dan `trips` hanya dihitung dari perjalanan yang sudah diverifikasi. Perjalanan yang masih berjalan, menunggu verifikasi, ditolak, atau dibatalkan tidak disertakan, sehingga angka ini bisa tertinggal sedikit dari kondisi odometer sebenarnya.
 - Ambulance yang belum punya perjalanan terverifikasi menampilkan KM awal saat didaftarkan sebagai `last_km`.
 - `last_km` selalu dihitung dari seluruh riwayat terverifikasi, terlepas dari filter, batas, atau halaman `trips`.
-- Data pasien/keluarga, keterangan alamat jemput, koordinat, biaya, infaq, catatan, foto, dan driver tidak pernah dikirim.
+- Data pasien/keluarga, keterangan alamat jemput, koordinat, biaya, infaq, catatan, foto, dan detail akun sopir selain nama tidak dikirim.
 
 ## Sinkronisasi bertahap
 

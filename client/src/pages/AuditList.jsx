@@ -2,9 +2,10 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
     ClipboardCheck, Plus, Search, Calendar, User, ArrowRight, 
-    Trash2, CheckCircle2, Clock, AlertCircle, Building2, CheckSquare, Square, X
+    Trash2, CheckCircle2, Clock, AlertCircle, Building2, CheckSquare, Square, X, ShieldCheck
 } from 'lucide-react';
 import api from '../lib/axios';
+import ProcurementSopAuditTab from '../components/ProcurementSopAuditTab';
 
 const AuditList = () => {
     const [sessions, setSessions] = useState([]);
@@ -19,6 +20,7 @@ const AuditList = () => {
     const [title, setTitle] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'OPEN' | 'CLOSED'
+    const [activeTab, setActiveTab] = useState('PHYSICAL'); // 'PHYSICAL' | 'SOP_PROCUREMENT'
 
     const navigate = useNavigate();
 
@@ -110,24 +112,59 @@ const AuditList = () => {
                         <div className="p-2.5 bg-emerald-600 rounded-2xl shadow-lg shadow-emerald-200">
                             <ClipboardCheck className="text-white" size={26} />
                         </div>
-                        Audit Aset (Stock Opname)
+                        {activeTab === 'SOP_PROCUREMENT' ? 'Audit SOP Pengadaan (Bulanan)' : 'Audit Aset (Stock Opname)'}
                     </h1>
                     <p className="text-slate-500 font-medium text-sm">
-                        Pemeriksaan fisik berkala, validasi kondisi, serta rekonsiliasi data inventaris
+                        {activeTab === 'SOP_PROCUREMENT'
+                            ? 'Evaluasi kepatuhan Unit Pendidikan terhadap SOP Pengadaan YDEI (Target ketidakpatuhan < 20%)'
+                            : 'Pemeriksaan fisik berkala, validasi kondisi, serta rekonsiliasi data inventaris'}
                     </p>
                 </div>
+                {activeTab === 'PHYSICAL' && (
+                    <button
+                        onClick={() => {
+                            setTitle('');
+                            setSelectedRooms([]);
+                            setSelectedUnit('');
+                            setShowModal(true);
+                        }}
+                        className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-2xl font-black shadow-lg shadow-emerald-200 hover:scale-[1.02] active:scale-95 transition-all text-sm"
+                    >
+                        <Plus size={20} /> Mulai Audit Baru
+                    </button>
+                )}
+            </div>
+
+            {/* 2-Tab Switcher: Audit Fisik Aset vs Audit SOP Pengadaan */}
+            <div className="inline-flex items-center p-1.5 bg-slate-200/80 rounded-2xl border border-slate-200">
                 <button
-                    onClick={() => {
-                        setTitle('');
-                        setSelectedRooms([]);
-                        setSelectedUnit('');
-                        setShowModal(true);
-                    }}
-                    className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-2xl font-black shadow-lg shadow-emerald-200 hover:scale-[1.02] active:scale-95 transition-all text-sm"
+                    type="button"
+                    onClick={() => setActiveTab('PHYSICAL')}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition-all ${
+                        activeTab === 'PHYSICAL'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                    }`}
                 >
-                    <Plus size={20} /> Mulai Audit Baru
+                    <ClipboardCheck size={15} /> Audit Fisik Aset
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setActiveTab('SOP_PROCUREMENT')}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition-all ${
+                        activeTab === 'SOP_PROCUREMENT'
+                            ? 'bg-indigo-600 text-white shadow-sm'
+                            : 'text-indigo-700 hover:bg-indigo-50'
+                    }`}
+                >
+                    <ShieldCheck size={15} /> Audit SOP Pengadaan (Bulanan)
                 </button>
             </div>
+
+            {activeTab === 'SOP_PROCUREMENT' ? (
+                <ProcurementSopAuditTab units={units} />
+            ) : (
+                <>
 
             {/* Filter Tabs & Search Bar */}
             <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
@@ -315,6 +352,8 @@ const AuditList = () => {
                         );
                     })}
                 </div>
+            )}
+                </>
             )}
 
             {/* Modal: Mulai Audit Baru */}

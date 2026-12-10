@@ -1,0 +1,54 @@
+const express = require('express');
+const router = express.Router();
+const { verifyToken } = require('../middleware/authMiddleware');
+const { handleUpload } = require('../middleware/uploadMiddleware');
+const ctrl = require('../controllers/weeklySaranaController');
+
+router.use(verifyToken);
+
+// Localhost / dev date simulator
+router.get('/dev-clock', ctrl.getDevClock);
+router.post('/dev-clock', ctrl.setDevClock);
+
+// Weekly reminder status for Layout banner
+router.get('/my-weekly-status', ctrl.getMyWeeklyStatus);
+
+// Proyek Tahunan & Langkah (Kabid manages projects; PIC updates step progress)
+router.get('/projects', ctrl.listProjects);
+router.post('/projects', ctrl.createProject);
+router.put('/projects/:id', ctrl.updateProject);
+router.delete('/projects/:id', ctrl.deleteProject);
+router.put('/steps/:stepId/progress', ctrl.updateStepProgress);
+router.put('/sub-steps/:subStepId/progress', ctrl.updateSubStepProgress);
+
+// Non Proyek (Rutin, Template Rutin ACC, Insidentil, Kendala)
+router.get('/routine-templates', ctrl.listRoutineTemplates);
+router.post('/routine-templates', ctrl.createRoutineTemplate);
+router.put('/routine-templates/:id', ctrl.updateRoutineTemplate);
+router.post('/routine-templates/:id/review', ctrl.reviewRoutineTemplate);
+router.delete('/routine-templates/:id', ctrl.deleteRoutineTemplate);
+
+router.get('/non-project', ctrl.listNonProject);
+router.post('/routines', handleUpload('photo', 'laporan'), ctrl.createRoutine);
+router.put('/routines/:id', handleUpload('photo', 'laporan'), ctrl.updateRoutine);
+router.delete('/routines/:id', ctrl.deleteRoutine);
+
+router.post('/incidentals', handleUpload('photo', 'laporan'), ctrl.createIncidental);
+router.put('/incidentals/:id', handleUpload('photo', 'laporan'), ctrl.updateIncidental);
+router.delete('/incidentals/:id', ctrl.deleteIncidental);
+
+router.post('/obstacles', ctrl.createObstacle);
+router.put('/obstacles/:id', ctrl.updateObstacle);
+router.delete('/obstacles/:id', ctrl.deleteObstacle);
+
+router.post('/next-week-plans', ctrl.createNextWeekPlan);
+router.put('/next-week-plans/:id', ctrl.updateNextWeekPlan);
+router.delete('/next-week-plans/:id', ctrl.deleteNextWeekPlan);
+
+// Laporan Pekanan Kabid (Kantor AI)
+router.get('/reports', ctrl.listReports);
+router.get('/reports/by-period', ctrl.getReportByPeriod);
+router.post('/reports/auto-draft', ctrl.autoDraftReport);
+router.post('/reports', ctrl.saveReport);
+
+module.exports = router;

@@ -312,3 +312,276 @@ exports.addUnexpectedItem = async (req, res) => {
         res.status(500).json({ error: e.message });
     }
 };
+
+// =========================================================================
+// AUDIT SOP PENGADAAN (BULANAN YDEI)
+// =========================================================================
+
+const computeAutoSopFlags = (proc) => {
+    const flags = [];
+    if (proc.isDirectOrder) {
+        flags.push('Pengajuan langsung (Direct Order)');
+    }
+    const items = proc.items || [];
+    const missingComparison = items.some((it) => {
+        if (!it.needComparison) return false;
+        if (!it.comparisonVendors) return true;
+        try {
+            const parsed = typeof it.comparisonVendors === 'string'
+                ? JSON.parse(it.comparisonVendors)
+                : it.comparisonVendors;
+            return !Array.isArray(parsed) || parsed.length === 0;
+        } catch {
+            return true;
+        }
+    });
+    if (missingComparison) {
+        flags.push('Item wajib pembanding belum memiliki data pembanding');
+    }
+
+    const totalEst = items.reduce((s, it) => s + (Number(it.estPrice) || 0) * (it.qty || 1), 0);
+    const totalReal = items.reduce((s, it) => s + (Number(it.finalPrice ?? it.estPrice) || 0) * (it.qty || 1), 0);
+    if (totalEst > 0 && totalReal > totalEst * 1.1) {
+        flags.push('Realisasi melebihi >10% dari estimasi awal');
+    }
+
+    if (proc.status === 'COMPLETED' && !proc.bastFile) {
+        flags.push('Status selesai namun file BAST belum terunggah');
+    }
+
+    return flags;
+};
+
+exports.getProcurementSopAudits = async (req, res) => {
+    try {
+        const now = new Date();
+        const month = req.query.month ? parseInt(req.query.month, 10) : (now.getMonth() + 1);
+        const year = req.query.year ? parseInt(req.query.year, 10) : now.getFullYear();
+        const filterUnitId = req.query.unitId ? parseInt(req.query.unitId, 10) : null;
+
+        const startOfPeriod = new Date(year, month - 1, 1, 0, 0, 0, 0);
+        const endOfPeriod = new Date(year, month, 0, 23, 59, 59, 999);
+
+        const baseWhere = {
+            status: { not: 'DRAFT' },
+            createdAt: { gte: startOfPeriod, lte: endOfPeriod }
+        };
+
+        const allInPeriod = await prisma.procurement.findMany({
+            where: baseWhere,
+            include: {
+                unit: { select: { id: true, name: true, code: true } },
+                user: { select: { id: true, name: true, username: true } },
+                items: {
+                    select: {
+                        id: true,
+                        name: true,
+                        qty: true,
+                        unit: true,
+                        estPrice: true,
+                        finalPrice: true,
+                        needComparison: true,
+                        comparisonVendors: true,
+                        vendorName: true
+                    }
+                },
+                sopAudit: true
+            },
+            orderBy: { createdAt: 'desc' }
+        });
+
+        // Build per-unit breakdown across all units in this period
+        const unitMap = new Map();
+        for (const p of allInPeriod) {
+            const uId = p.unitId;
+            if (!unitMap.has(uId)) {
+                unitMap.set(uId, {
+                    unitId: uId,
+                    unitName: p.unit?.name || `Unit #${uId}`,
+                    unitCode: p.unit?.code || '',
+                    totalProcurements: 0,
+                    nonCompliantCount: 0,
+                    compliantCount: 0,
+                    pendingCount: 0
+                });
+            }
+            const bucket = unitMap.get(uId);
+            bucket.totalProcurements += 1;
+            const st = p.sopAudit?.status || 'PENDING';
+            if (st === 'NON_COMPLIANT') bucket.nonCompliantCount += 1;
+            else if (st === 'COMPLIANT') bucket.compliantCount += 1;
+            else bucket.pendingCount += 1;
+        }
+
+        const unitBreakdown = Array.from(unitMap.values())
+            .map((u) => {
+                const pct = u.totalProcurements > 0
+                    ? (u.nonCompliantCount / u.totalProcurements) * 100
+                    : 0;
+                return {
+                    ...u,
+                    nonCompliancePercent: Number(pct.toFixed(1)),
+                    isTargetMet: pct < 20
+                };
+            })
+            .sort((a, b) => b.nonCompliancePercent - a.nonCompliancePercent || b.totalProcurements - a.totalProcurements);
+
+        const scopedProcurements = filterUnitId
+            ? allInPeriod.filter((p) => p.unitId === filterUnitId)
+            : allInPeriod;
+
+        let nonCompliantCount = 0;
+        let compliantCount = 0;
+        let pendingCount = 0;
+
+        const procurements = scopedProcurements.map((p) => {
+            const auditStatus = p.sopAudit?.status || 'PENDING';
+            if (auditStatus === 'NON_COMPLIANT') nonCompliantCount += 1;
+            else if (auditStatus === 'COMPLIANT') compliantCount += 1;
+            else pendingCount += 1;
+
+            const totalEst = (p.items || []).reduce((s, it) => s + (Number(it.estPrice) || 0) * (it.qty || 1), 0);
+            const totalReal = (p.items || []).reduce((s, it) => s + (Number(it.finalPrice ?? it.estPrice) || 0) * (it.qty || 1), 0);
+
+            return {
+                id: p.id,
+                code: p.code,
+                title: p.title || (p.items?.[0]?.name ? `Pengadaan ${p.items[0].name}` : p.code),
+                type: p.type,
+                procurementStatus: p.status,
+                isDirectOrder: p.isDirectOrder,
+                createdAt: p.createdAt,
+                unit: p.unit,
+                requesterName: p.user?.name || p.user?.username || '-',
+                itemCount: p.items?.length || 0,
+                totalEst,
+                totalReal,
+                hasBast: Boolean(p.bastFile),
+                autoFlags: computeAutoSopFlags(p),
+                sopAudit: p.sopAudit || {
+                    status: 'PENDING',
+                    violations: [],
+                    notes: '',
+                    auditedByName: null,
+                    auditedAt: null
+                }
+            };
+        });
+
+        const totalProcurements = procurements.length;
+        const nonCompliancePercent = totalProcurements > 0
+            ? Number(((nonCompliantCount / totalProcurements) * 100).toFixed(1))
+            : 0;
+
+        res.json({
+            period: { month, year },
+            summary: {
+                totalProcurements,
+                nonCompliantCount,
+                compliantCount,
+                pendingCount,
+                nonCompliancePercent,
+                isTargetMet: nonCompliancePercent < 20
+            },
+            unitBreakdown,
+            procurements
+        });
+    } catch (e) {
+        console.error('Get Procurement SOP Audits Error:', e);
+        res.status(500).json({ error: e.message });
+    }
+};
+
+exports.saveProcurementSopAudit = async (req, res) => {
+    try {
+        const procurementId = parseInt(req.params.procurementId, 10);
+        const { status, violations = [], notes = '' } = req.body;
+
+        if (!['PENDING', 'COMPLIANT', 'NON_COMPLIANT'].includes(status)) {
+            return res.status(400).json({ error: 'Status audit SOP tidak valid.' });
+        }
+
+        const existingProc = await prisma.procurement.findUnique({ where: { id: procurementId } });
+        if (!existingProc) {
+            return res.status(404).json({ error: 'Data pengadaan tidak ditemukan.' });
+        }
+
+        const cleanViolations = status === 'NON_COMPLIANT' && Array.isArray(violations)
+            ? violations.filter((v) => String(v || '').trim())
+            : [];
+
+        const auditorName = req.user?.name || req.user?.username || 'Auditor';
+        const saved = await prisma.procurementSopAudit.upsert({
+            where: { procurementId },
+            create: {
+                procurementId,
+                status,
+                violations: cleanViolations,
+                notes: status === 'PENDING' ? null : (notes ? String(notes).trim() : null),
+                auditedById: status === 'PENDING' ? null : req.user.id,
+                auditedByName: status === 'PENDING' ? null : auditorName,
+                auditedAt: status === 'PENDING' ? null : new Date()
+            },
+            update: {
+                status,
+                violations: cleanViolations,
+                notes: status === 'PENDING' ? null : (notes ? String(notes).trim() : null),
+                auditedById: status === 'PENDING' ? null : req.user.id,
+                auditedByName: status === 'PENDING' ? null : auditorName,
+                auditedAt: status === 'PENDING' ? null : new Date()
+            }
+        });
+
+        res.json(saved);
+    } catch (e) {
+        console.error('Save Procurement SOP Audit Error:', e);
+        res.status(500).json({ error: e.message });
+    }
+};
+
+exports.bulkMarkProcurementSopAudits = async (req, res) => {
+    try {
+        const { procurementIds = [], status, violations = [], notes = '' } = req.body;
+        if (!Array.isArray(procurementIds) || procurementIds.length === 0) {
+            return res.status(400).json({ error: 'Pilih minimal 1 pengadaan.' });
+        }
+        if (!['PENDING', 'COMPLIANT', 'NON_COMPLIANT'].includes(status)) {
+            return res.status(400).json({ error: 'Status audit SOP tidak valid.' });
+        }
+
+        const auditorName = req.user?.name || req.user?.username || 'Auditor';
+        const now = new Date();
+        const cleanViolations = status === 'NON_COMPLIANT' && Array.isArray(violations) ? violations : [];
+
+        const parsedIds = procurementIds.map((id) => parseInt(id, 10)).filter((n) => !isNaN(n));
+        await prisma.$transaction(
+            parsedIds.map((procurementId) =>
+                prisma.procurementSopAudit.upsert({
+                    where: { procurementId },
+                    create: {
+                        procurementId,
+                        status,
+                        violations: cleanViolations,
+                        notes: status === 'PENDING' ? null : (notes || null),
+                        auditedById: status === 'PENDING' ? null : req.user.id,
+                        auditedByName: status === 'PENDING' ? null : auditorName,
+                        auditedAt: status === 'PENDING' ? null : now
+                    },
+                    update: {
+                        status,
+                        violations: cleanViolations,
+                        notes: status === 'PENDING' ? null : (notes || null),
+                        auditedById: status === 'PENDING' ? null : req.user.id,
+                        auditedByName: status === 'PENDING' ? null : auditorName,
+                        auditedAt: status === 'PENDING' ? null : now
+                    }
+                })
+            )
+        );
+
+        res.json({ count: parsedIds.length, message: `${parsedIds.length} pengadaan diperbarui.` });
+    } catch (e) {
+        console.error('Bulk Mark Procurement SOP Audit Error:', e);
+        res.status(500).json({ error: e.message });
+    }
+};

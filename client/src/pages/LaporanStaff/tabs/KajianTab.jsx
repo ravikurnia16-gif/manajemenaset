@@ -9,6 +9,7 @@ import {
 import dayjs from 'dayjs';
 import 'dayjs/locale/id';
 import api from '../../../lib/axios';
+import AnnualTargetRuleBanner from '../../../components/AnnualTargetRuleBanner';
 
 export default function KajianTab({ isKabid, user, staffList = [] }) {
     // Data states
@@ -460,6 +461,22 @@ export default function KajianTab({ isKabid, user, staffList = [] }) {
             )}
 
             {/* STATS OVERVIEW CARDS */}
+            <AnnualTargetRuleBanner
+                mode="kajian"
+                annualGoal={stats.annualGoal}
+                ruleConfig={stats.ruleConfig}
+                canEditRule={['SUPER_ADMIN', 'KABID_SARPRAS', 'ADMIN_ASET', 'BIDANG_IT', 'KEPALA_BIDANG'].includes(user?.role) || (user?.position || '').toLowerCase().includes('kepala bidang')}
+                canViewTeamProgress={isKabid || ['SUPER_ADMIN', 'KABID_SARPRAS', 'ADMIN_ASET', 'BIDANG_IT'].includes(user?.role)}
+                onApplyPeriodFilter={(s, e) => {
+                    setFilterStartDate(s);
+                    setFilterEndDate(e);
+                }}
+                onRuleUpdated={() => {
+                    fetchStats();
+                    showToast('Standar target kajian & periode diperbarui.');
+                }}
+            />
+
             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
                 <div className="bg-gradient-to-br from-teal-500 to-teal-700 text-white p-4 rounded-2xl shadow-sm relative overflow-hidden">
                     <div className="absolute right-2 -bottom-2 text-teal-400/20">
