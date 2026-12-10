@@ -1,7 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { deleteFile } = require('../services/minioService');
-const { getAnnualRuleConfig, resolveAnnualPeriodWindow, buildStaffProgress } = require('../services/annualRuleService');
+const { getAnnualRuleConfig, resolveAnnualPeriodWindow, getRequiredSarprasStaff, buildStaffProgress } = require('../services/annualRuleService');
 
 let tableEnsured = false;
 const ensureTableExists = async () => {
@@ -156,7 +156,7 @@ exports.getTrainingStats = async (req, res) => {
         const { userId } = req.query;
         const where = isKabid ? {} : { userId: currentUser.id };
 
-        const [allRecords, ruleConfig] = await Promise.all([
+        const [allRecords, ruleConfig, baseStaff] = await Promise.all([
             prisma.staffTraining.findMany({
                 where,
                 select: {
@@ -169,7 +169,8 @@ exports.getTrainingStats = async (req, res) => {
                     user: { select: { id: true, name: true, username: true, position: true } }
                 }
             }),
-            getAnnualRuleConfig()
+            getAnnualRuleConfig(),
+            isKabid ? getRequiredSarprasStaff() : Promise.resolve([])
         ]);
 
         const periodWindow = resolveAnnualPeriodWindow(ruleConfig, new Date());
@@ -180,7 +181,8 @@ exports.getTrainingStats = async (req, res) => {
             periodWindow,
             currentUser.id,
             userId,
-            isKabid
+            isKabid,
+            baseStaff
         );
 
         const totalTrainings = allRecords.length;

@@ -43,7 +43,15 @@ const AnnualTargetRuleBanner = ({
     const achieved = Boolean(annualGoal.focusAchieved);
     const periodLabel = annualGoal.period?.label || '26 Jun - 25 Jun';
     const staffProgress = annualGoal.staffProgress || [];
-    const achievedStaffCount = staffProgress.filter((s) => s.achieved).length;
+    const achievedStaffCount = annualGoal.overall?.achievedStaffCount ?? staffProgress.filter((s) => s.achieved).length;
+    const overall = annualGoal.overall || {
+        totalStaff: staffProgress.length,
+        achievedStaffCount,
+        overallCount: count,
+        overallCappedCount: Math.min(count, target),
+        overallTarget: target,
+        overallPercent: percent
+    };
 
     const openEditModal = () => {
         setError('');
@@ -102,11 +110,11 @@ const AnnualTargetRuleBanner = ({
                         )}
                     </div>
 
-                    <div className="flex items-center gap-3 pt-1">
-                        <div className="flex-1 max-w-md">
+                    <div className="flex flex-wrap items-center gap-4 pt-1">
+                        <div className="flex-1 min-w-[220px] max-w-md">
                             <div className="flex justify-between text-xs font-bold mb-1">
                                 <span className="text-slate-700">
-                                    Capaian Periode Aktif: <span className="text-slate-900">{count} / {target}</span>
+                                    Capaian Individu: <span className="text-slate-900">{count} / {target}</span>
                                 </span>
                                 <span className={achieved ? 'text-emerald-700' : 'text-slate-700'}>{percent}%</span>
                             </div>
@@ -121,6 +129,26 @@ const AnnualTargetRuleBanner = ({
                                 />
                             </div>
                         </div>
+
+                        {canViewTeamProgress && overall.totalStaff > 0 && (
+                            <div className="flex-1 min-w-[220px] max-w-md bg-white/80 border border-slate-200/80 rounded-2xl px-3.5 py-2">
+                                <div className="flex justify-between text-xs font-bold mb-1">
+                                    <span className="text-slate-700">
+                                        Persentase Menyeluruh ({overall.totalStaff} Staff):{' '}
+                                        <span className="text-slate-900">
+                                            {overall.overallCappedCount} / {overall.overallTarget}
+                                        </span>
+                                    </span>
+                                    <span className="text-indigo-700 font-black">{overall.overallPercent}%</span>
+                                </div>
+                                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                                    <div
+                                        className="h-full bg-indigo-600 rounded-full transition-all duration-500"
+                                        style={{ width: `${overall.overallPercent}%` }}
+                                    />
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
 

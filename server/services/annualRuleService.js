@@ -110,9 +110,39 @@ async function updateAnnualRuleConfig(payload = {}) {
     };
 }
 
-function buildStaffProgress(records, dateField, targetPerStaff, periodWindow, currentUserId, filterUserId, isManager) {
+async function getRequiredSarprasStaff() {
+    return prisma.user.findMany({
+        where: {
+            OR: [
+                { role: 'ADMIN_ASET' },
+                { position: { contains: 'Kepala Bidang Sarana' } }
+            ]
+        },
+        select: {
+            id: true,
+            name: true,
+            username: true,
+            position: true,
+            role: true
+        },
+        orderBy: { name: 'asc' }
+    });
+}
+
+function buildStaffProgress(records, dateField, targetPerStaff, periodWindow, currentUserId, filterUserId, isManager, baseStaffList = []) {
     const countsByUser = new Map();
     const userMeta = new Map();
+
+    // Seed all required staff (all ADMIN_ASET & Kepala Bidang Sarana) with 0 so they always show up (0/8 or 0/48)
+    for (const u of baseStaffList) {
+        if (!u || !u.id) continue;
+        countsByUser.set(u.id, 0);
+        userMeta.set(u.id, {
+            userId: u.id,
+            name: u.name || u.username || `User #${u.id}`,
+            position: u.position || '-'
+        });
+    }
 
     for (const r of records) {
         const d = new Date(r[dateField]);
@@ -149,6 +179,13 @@ function buildStaffProgress(records, dateField, targetPerStaff, periodWindow, cu
         })
         .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'id'));
 
+    const totalStaff = staffProgress.length;
+    const overallCount = staffProgress.reduce((sum, s) => sum + s.count, 0);
+    const overallCappedCount = staffProgress.reduce((sum, s) => sum + Math.min(s.count, targetPerStaff), 0);
+    const overallTarget = totalStaff * targetPerStaff;
+    const overallPercent = overallTarget > 0 ? Math.round((overallCappedCount / overallTarget) * 100) : 0;
+    const achievedStaffCount = staffProgress.filter((s) => s.achieved).length;
+
     return {
         targetPerStaff,
         period: {
@@ -160,6 +197,14 @@ function buildStaffProgress(records, dateField, targetPerStaff, periodWindow, cu
         focusCount: myCount,
         focusPercent: myPercent,
         focusAchieved: myCount >= targetPerStaff,
+        overall: {
+            totalStaff,
+            achievedStaffCount,
+            overallCount,
+            overallCappedCount,
+            overallTarget,
+            overallPercent
+        },
         staffProgress
     };
 }
@@ -168,5 +213,6 @@ module.exports = {
     getAnnualRuleConfig,
     resolveAnnualPeriodWindow,
     updateAnnualRuleConfig,
+    getRequiredSarprasStaff,
     buildStaffProgress
 };

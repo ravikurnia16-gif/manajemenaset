@@ -1,7 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { deleteFile } = require('../services/minioService');
-const { getAnnualRuleConfig, resolveAnnualPeriodWindow, buildStaffProgress } = require('../services/annualRuleService');
+const { getAnnualRuleConfig, resolveAnnualPeriodWindow, getRequiredSarprasStaff, buildStaffProgress } = require('../services/annualRuleService');
 
 let tableEnsured = false;
 const ensureTableExists = async () => {
@@ -158,7 +158,7 @@ exports.getKajianStats = async (req, res) => {
             where.userId = currentUser.id;
         }
 
-        const [allRecords, ruleConfig] = await Promise.all([
+        const [allRecords, ruleConfig, baseStaff] = await Promise.all([
             prisma.kehadiranKajian.findMany({
                 where,
                 select: {
@@ -171,7 +171,8 @@ exports.getKajianStats = async (req, res) => {
                     user: { select: { id: true, name: true, username: true, position: true } }
                 }
             }),
-            getAnnualRuleConfig()
+            getAnnualRuleConfig(),
+            isManager ? getRequiredSarprasStaff() : Promise.resolve([])
         ]);
 
         const periodWindow = resolveAnnualPeriodWindow(ruleConfig, new Date());
@@ -182,7 +183,8 @@ exports.getKajianStats = async (req, res) => {
             periodWindow,
             currentUser.id,
             userId,
-            isManager
+            isManager,
+            baseStaff
         );
 
         const scopedRecords = (isManager && userId && userId !== 'ALL')
