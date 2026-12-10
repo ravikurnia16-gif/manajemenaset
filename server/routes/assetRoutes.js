@@ -14,14 +14,21 @@ const { verifyToken, authorizeRole } = require('../middleware/authMiddleware');
 const { handleUpload } = require('../middleware/uploadMiddleware');
 const router = express.Router();
 
+const authorizeAssetValidation = (req, res, next) => {
+    if (!['SUPER_ADMIN', 'ADMIN_ASET'].includes(req.user?.role)) {
+        return res.status(403).json({ error: 'Akses ditolak. Fitur validasi aset hanya untuk Super Admin dan Admin Aset.' });
+    }
+    next();
+};
+
 router.get('/public/media', getMediaAssets);
 router.get('/public/:id', getAssetPublic);
 router.get('/funding-sources', verifyToken, getFundingSources);
 router.get('/summary', verifyToken, getAssetSummary);
-router.get('/validation/room-overview', verifyToken, getRoomValidationOverview);
-router.get('/validation/by-room', verifyToken, getAssetsGroupedByRoom);
-router.patch('/validation/quick-update', verifyToken, quickUpdateAssetsInValidation);
-router.post('/validation/group-reconcile', verifyToken, reconcileGroupValidation);
+router.get('/validation/room-overview', verifyToken, authorizeAssetValidation, getRoomValidationOverview);
+router.get('/validation/by-room', verifyToken, authorizeAssetValidation, getAssetsGroupedByRoom);
+router.patch('/validation/quick-update', verifyToken, authorizeAssetValidation, quickUpdateAssetsInValidation);
+router.post('/validation/group-reconcile', verifyToken, authorizeAssetValidation, reconcileGroupValidation);
 router.post('/', verifyToken, handleUpload('image', 'assets'), createAsset);
 router.get('/', verifyToken, getAllAssets);
 
@@ -36,8 +43,8 @@ router.post('/movements/:id/approve', verifyToken, authorizeRole(['SUPER_ADMIN',
 router.post('/movements/:id/reject', verifyToken, authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET']), rejectMutation);
 
 router.get('/:id', verifyToken, getAssetById);
-router.post('/:id/validate', verifyToken, validateAsset);
-router.post('/validate/bulk', verifyToken, validateMultipleAssets);
+router.post('/:id/validate', verifyToken, authorizeAssetValidation, validateAsset);
+router.post('/validate/bulk', verifyToken, authorizeAssetValidation, validateMultipleAssets);
 router.put('/:id', verifyToken, handleUpload('image', 'assets'), updateAsset);
 router.delete('/bulk', verifyToken, authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET']), deleteMultipleAssets);
 router.delete('/:id', verifyToken, authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET']), deleteAsset);

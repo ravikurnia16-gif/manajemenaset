@@ -1278,12 +1278,8 @@ exports.getAssetSummary = async (req, res) => {
 // =========================================================================
 
 async function resolveValidationUnitScope(req) {
-    const { role, unitId, position } = req.user || {};
-    const pos = (position || '').toLowerCase();
-    const isGlobalAdmin =
-        ['SUPER_ADMIN', 'ADMIN_ASET', 'KEPALA_BIDANG', 'BIDANG_IT', 'KABID_SARPRAS', 'AUDITOR'].includes(role) ||
-        pos.includes('kepala bidang sarana') ||
-        pos.includes('manajemen aset');
+    const { role, unitId } = req.user || {};
+    const isGlobalAdmin = ['SUPER_ADMIN', 'ADMIN_ASET'].includes(role);
 
     let allowedUnitIds = unitId ? [parseInt(unitId, 10)] : [];
     if (!isGlobalAdmin && unitId) {
@@ -1638,8 +1634,8 @@ exports.getAssetsGroupedByRoom = async (req, res) => {
 
 exports.quickUpdateAssetsInValidation = async (req, res) => {
     try {
-        if (req.user?.role === 'USER') {
-            return res.status(403).json({ error: 'Akses ditolak. Akun read-only tidak dapat mengubah aset.' });
+        if (!['SUPER_ADMIN', 'ADMIN_ASET'].includes(req.user?.role)) {
+            return res.status(403).json({ error: 'Akses ditolak. Fitur validasi aset hanya untuk Super Admin dan Admin Aset.' });
         }
 
         const { ids, condition, roomId, validationStatus, validationNote } = req.body;
@@ -1717,8 +1713,8 @@ exports.quickUpdateAssetsInValidation = async (req, res) => {
 
 exports.reconcileGroupValidation = async (req, res) => {
     try {
-        if (req.user?.role === 'USER') {
-            return res.status(403).json({ error: 'Akses ditolak.' });
+        if (!['SUPER_ADMIN', 'ADMIN_ASET'].includes(req.user?.role)) {
+            return res.status(403).json({ error: 'Akses ditolak. Fitur validasi aset hanya untuk Super Admin dan Admin Aset.' });
         }
 
         const { validIds = [], revisionIds = [], validNote = '', revisionNote = '' } = req.body;

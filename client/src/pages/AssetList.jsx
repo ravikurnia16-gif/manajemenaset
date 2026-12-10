@@ -82,14 +82,11 @@ const AssetList = ({ validationMode = false }) => {
             : (currentUser.unitId?.toString() || '')
     );
     const [selectedRoom, setSelectedRoom] = useState(savedFilters?.selectedRoom || '');
-    const [viewMode, setViewMode] = useState(validationMode ? 'ROOM_VALIDATION' : 'TABLE'); // 'TABLE' | 'ROOM_VALIDATION'
+    const canUseAssetValidation = ['SUPER_ADMIN', 'ADMIN_ASET'].includes(currentUser.role);
+    const [viewMode, setViewMode] = useState(validationMode && canUseAssetValidation ? 'ROOM_VALIDATION' : 'TABLE'); // 'TABLE' | 'ROOM_VALIDATION'
     const [roomValRoomId, setRoomValRoomId] = useState(savedFilters?.selectedRoom || '');
     const [roomValDirty, setRoomValDirty] = useState(false);
     const isReadOnlyUser = currentUser.role === 'USER';
-    const isValidationGlobalAdmin =
-        isGlobalAdmin ||
-        ['KABID_SARPRAS', 'KEPALA_BIDANG', 'AUDITOR'].includes(currentUser.role) ||
-        (currentUser.position || '').toLowerCase().includes('kepala bidang sarana');
 
     useEffect(() => {
         if (queryUnitId && isGlobalAdmin) {
@@ -748,56 +745,60 @@ const AssetList = ({ validationMode = false }) => {
                 <div className="w-full lg:w-auto">
                     <div className="flex flex-wrap items-center gap-3">
                         <h1 className="text-xl sm:text-2xl font-bold bg-gradient-to-r from-slate-800 to-slate-600 bg-clip-text text-transparent">
-                            {viewMode === 'ROOM_VALIDATION' ? 'Validasi Aset Per Ruangan' : (validationMode ? 'Validasi Aset' : 'Daftar Aset')}
+                            {canUseAssetValidation && viewMode === 'ROOM_VALIDATION' ? 'Validasi Aset Per Ruangan' : (validationMode ? 'Validasi Aset' : 'Daftar Aset')}
                         </h1>
-                        <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setViewMode('TABLE');
-                                    if (roomValDirty) {
-                                        setRoomValDirty(false);
-                                        fetchData();
-                                    }
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                                    viewMode === 'TABLE'
-                                        ? 'bg-white text-slate-800 shadow-sm'
-                                        : 'text-slate-500 hover:text-slate-800'
-                                }`}
-                            >
-                                <Table2 size={14} /> Tabel Aset
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (selectedRoom) setRoomValRoomId(selectedRoom);
-                                    setViewMode('ROOM_VALIDATION');
-                                }}
-                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                                    viewMode === 'ROOM_VALIDATION'
-                                        ? 'bg-emerald-600 text-white shadow-sm'
-                                        : 'text-emerald-700 hover:bg-emerald-50'
-                                }`}
-                            >
-                                <ClipboardCheck size={14} /> Validasi Per Ruangan
-                            </button>
-                        </div>
+                        {canUseAssetValidation && (
+                            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl border border-slate-200">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setViewMode('TABLE');
+                                        if (roomValDirty) {
+                                            setRoomValDirty(false);
+                                            fetchData();
+                                        }
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                        viewMode === 'TABLE'
+                                            ? 'bg-white text-slate-800 shadow-sm'
+                                            : 'text-slate-500 hover:text-slate-800'
+                                    }`}
+                                >
+                                    <Table2 size={14} /> Tabel Aset
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (selectedRoom) setRoomValRoomId(selectedRoom);
+                                        setViewMode('ROOM_VALIDATION');
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                        viewMode === 'ROOM_VALIDATION'
+                                            ? 'bg-emerald-600 text-white shadow-sm'
+                                            : 'text-emerald-700 hover:bg-emerald-50'
+                                    }`}
+                                >
+                                    <ClipboardCheck size={14} /> Validasi Per Ruangan
+                                </button>
+                            </div>
+                        )}
                     </div>
                     <div className="flex flex-col sm:flex-row sm:items-center gap-2 mt-1">
                         <p className="text-slate-500 text-xs sm:text-sm">
-                            {viewMode === 'ROOM_VALIDATION'
+                            {canUseAssetValidation && viewMode === 'ROOM_VALIDATION'
                                 ? 'Pilih ruangan untuk melihat rekap nama aset + jumlah unit dan validasi cepat'
                                 : (validationMode ? 'Verifikasi dan validasi data aset' : 'Monitor aset per unit dan ruangan')}
                         </p>
                         {viewMode === 'TABLE' && selectedIds.length > 0 && (
                             <div className="flex flex-wrap gap-2 animate-in zoom-in-95 duration-200">
-                                <button
-                                    onClick={() => openValidationModal(selectedIds, 'VALIDATED')}
-                                    className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-600 rounded-full text-[10px] sm:text-xs font-semibold hover:bg-green-100 transition-colors border border-green-100"
-                                >
-                                    <CheckCircle size={10} /> Validasi {selectedIds.length}
-                                </button>
+                                {canUseAssetValidation && (
+                                    <button
+                                        onClick={() => openValidationModal(selectedIds, 'VALIDATED')}
+                                        className="flex items-center gap-1.5 px-3 py-1 bg-green-50 text-green-600 rounded-full text-[10px] sm:text-xs font-semibold hover:bg-green-100 transition-colors border border-green-100"
+                                    >
+                                        <CheckCircle size={10} /> Validasi {selectedIds.length}
+                                    </button>
+                                )}
                                 {canProposeDisposal && (
                                     <button
                                         onClick={() => setDisposalModal({
@@ -1183,7 +1184,7 @@ const AssetList = ({ validationMode = false }) => {
             }
 
             {/* MODE VALIDASI PER RUANGAN (REKAP GRUP NAMA ASET + JUMLAH) */}
-            {viewMode === 'ROOM_VALIDATION' ? (
+            {canUseAssetValidation && viewMode === 'ROOM_VALIDATION' ? (
                 <RoomValidationView
                     units={units}
                     allRooms={rooms}
@@ -1196,7 +1197,7 @@ const AssetList = ({ validationMode = false }) => {
                             setSelectedRoom(rmId);
                         }
                     }}
-                    isGlobalAdmin={isValidationGlobalAdmin}
+                    isGlobalAdmin={canUseAssetValidation}
                     isReadOnlyUser={isReadOnlyUser}
                     onPrintKIR={roomValRoomId && roomValRoomId !== 'NO_ROOM' ? prepareKIR : null}
                     onValidationMutated={() => setRoomValDirty(true)}
@@ -1465,7 +1466,9 @@ const AssetList = ({ validationMode = false }) => {
                                         {!isReadOnlyUser && (
                                             <td className="px-6 py-4 text-center">
                                                 <div className="flex justify-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
-                                                    <button onClick={() => openValidationModal([asset.id], asset.validationStatus || 'VALIDATED')} className="p-1.5 bg-green-50 text-green-600 rounded-lg hover:bg-green-100 transition-colors" title="Validasi"><CheckCircle size={14} /></button>
+                                                    {canUseAssetValidation && (
+                                                        <button onClick={() => openValidationModal([asset.id], asset.validationStatus || 'VALIDATED')} className="p-1.5 bg-green-50 text-green-600 rounded-lg hover:bg-green-100 transition-colors" title="Validasi"><CheckCircle size={14} /></button>
+                                                    )}
                                                     <button onClick={() => openPrintModal(asset)} className="p-1.5 bg-slate-50 text-slate-600 rounded-lg hover:bg-slate-200 transition-colors" title="Cetak QR"><QrCode size={14} /></button>
                                                     <button onClick={() => navigate(`/mutasi/request?assetId=${asset.id}`)} className="p-1.5 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100 transition-colors" title="Mutasi"><ArrowLeftRight size={14} /></button>
                                                     <button onClick={() => navigate(`/aset/edit/${asset.id}`)} className="p-1.5 bg-slate-50 text-slate-600 rounded-lg hover:bg-slate-200 transition-colors" title="Edit"><Edit size={14} /></button>
@@ -1585,8 +1588,10 @@ const AssetList = ({ validationMode = false }) => {
                                 </div>
 
                                 {!isReadOnlyUser && (
-                                    <div className="grid grid-cols-4 gap-2">
-                                        <button onClick={() => openValidationModal([asset.id], asset.validationStatus || 'VALIDATED')} className="flex items-center justify-center py-2 bg-green-50 text-green-600 border border-green-100 rounded-xl hover:bg-green-100 transition-all"><CheckCircle size={18} /></button>
+                                    <div className={`grid ${canUseAssetValidation ? 'grid-cols-4' : 'grid-cols-3'} gap-2`}>
+                                        {canUseAssetValidation && (
+                                            <button onClick={() => openValidationModal([asset.id], asset.validationStatus || 'VALIDATED')} className="flex items-center justify-center py-2 bg-green-50 text-green-600 border border-green-100 rounded-xl hover:bg-green-100 transition-all"><CheckCircle size={18} /></button>
+                                        )}
                                         <button onClick={() => openPrintModal(asset)} className="flex items-center justify-center py-2 bg-slate-50 text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-200 transition-all"><QrCode size={18} /></button>
                                         <button onClick={() => navigate(`/aset/edit/${asset.id}`)} className="flex items-center justify-center py-2 bg-blue-50 text-blue-600 border border-blue-100 rounded-xl hover:bg-blue-100 transition-all"><Edit size={18} /></button>
                                         <button onClick={() => navigate(`/mutasi/request?assetId=${asset.id}`)} className="flex items-center justify-center py-2 bg-orange-50 text-orange-600 border border-orange-100 rounded-xl hover:bg-orange-100 transition-all"><ArrowLeftRight size={18} /></button>
