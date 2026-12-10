@@ -58,6 +58,7 @@ app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/rkb', require('./routes/rkbRoutes'));
 app.use('/api/procurements', require('./routes/procurementRoutes'));
 app.use('/api/sikad-procurements', require('./routes/sikadProcurementRoutes'));
+app.use('/api/spmb-procurements', require('./routes/spmbProcurementRoutes'));
 app.use('/api/maintenance', require('./routes/maintenanceRoutes'));
 app.use('/api/warehouse', require('./routes/warehouseRoutes'));
 app.use('/api/inventory', require('./routes/inventoryRoutes'));

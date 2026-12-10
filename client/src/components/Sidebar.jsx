@@ -10,7 +10,7 @@ const Sidebar = ({ isOpen = true }) => {
 
     // State for collapsible menus
     const [openMenus, setOpenMenus] = useState({
-        assets: location.pathname.startsWith('/sikad-procurements') || location.pathname.startsWith('/procurements'),
+        assets: location.pathname.startsWith('/sikad-procurements') || location.pathname.startsWith('/spmb-procurements') || location.pathname.startsWith('/procurements'),
         construction: false,
         vehicles: false,
         warehouse: false,
@@ -268,6 +268,11 @@ const Sidebar = ({ isOpen = true }) => {
                         {canAccessSikadProcurement && (
                             <Link to="/sikad-procurements" className={subNavItemClass('/sikad-procurements')}>
                                 <Inbox size={16} className="text-indigo-400" /> Pengadaan (SIKAD)
+                            </Link>
+                        )}
+                        {['SUPER_ADMIN', 'ADMIN_ASET', 'BIDANG_IT'].includes(role) && (
+                            <Link to="/spmb-procurements" className={subNavItemClass('/spmb-procurements')}>
+                                <Target size={16} className="text-blue-400" /> Pengadaan SPMB (KPI)
                             </Link>
                         )}
                         {isAdmin && (

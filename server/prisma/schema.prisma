@@ -3089,6 +3089,37 @@ model ProcurementSopAudit {
   @@index([status])
 }
 
+// ==========================================
+// PEMANTAUAN KETEPATAN WAKTU PENGADAAN SPMB (MANDIRI)
+// ==========================================
+
+model SpmbProcurement {
+  @@map("spmb_procurements")
+  id            Int       @id @default(autoincrement())
+  academicYear  String    // e.g. "2026/2027"
+  unitName      String    @default("Semua Unit / Yayasan")
+  category      String    @default("Seragam") // Seragam | Buku & Modul | Perlengkapan Siswa | Sarana Kelas | Lainnya
+  itemName      String
+  vendorName    String?
+  quantity      Int       @default(1)
+  unitLabel     String    @default("paket")
+  budgetAmount  Float     @default(0)
+  orderDate     DateTime?
+  targetDate    DateTime
+  actualDate    DateTime?
+  status        String    @default("PROSES") // PERENCANAAN | PROSES | SELESAI | DIBATALKAN
+  picName       String?
+  notes         String?   @db.Text
+  createdById   Int?
+  createdByName String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([academicYear])
+  @@index([status])
+  @@index([targetDate])
+}
+
 
 
 
