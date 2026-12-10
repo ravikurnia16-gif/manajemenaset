@@ -65,7 +65,7 @@ const adjustToBusinessDay = (date) => {
 /**
  * Calculate working hours difference strictly within:
  * - Working Days: Monday - Friday (Senin - Jumat, excluding Saturday & Sunday)
- * - Working Hours: 07:15 - 16:15 WIB (9 hours / 540 minutes per day)
+ * - Working Hours: 07:15 - 16:15 WIB, excluding break 12:00 - 13:00 WIB (8 hours / 480 minutes per day)
  */
 const calculateBusinessHoursDiff = (createdAt, respondedAt) => {
     if (!createdAt || !respondedAt) return 0;
@@ -74,13 +74,10 @@ const calculateBusinessHoursDiff = (createdAt, respondedAt) => {
     const end = new Date(respondedAt);
     if (end <= start) return 0;
 
-    const WORK_START_HOUR = 7;
-    const WORK_START_MIN = 15;
-    const WORK_START_TOTAL_MINS = WORK_START_HOUR * 60 + WORK_START_MIN; // 435 mins
-
-    const WORK_END_HOUR = 16;
-    const WORK_END_MIN = 15;
-    const WORK_END_TOTAL_MINS = WORK_END_HOUR * 60 + WORK_END_MIN; // 975 mins
+    const WORK_START_TOTAL_MINS = 7 * 60 + 15;  // 07:15 -> 435 mins
+    const WORK_END_TOTAL_MINS = 16 * 60 + 15;   // 16:15 -> 975 mins
+    const BREAK_START_MINS = 12 * 60;           // 12:00 -> 720 mins
+    const BREAK_END_MINS = 13 * 60;             // 13:00 -> 780 mins
 
     let totalWorkingMinutes = 0;
 
@@ -100,24 +97,26 @@ const calculateBusinessHoursDiff = (createdAt, respondedAt) => {
 
             let startMinutesToday = WORK_START_TOTAL_MINS;
             if (isStartDay) {
-                const sHour = start.getHours();
-                const sMin = start.getMinutes();
-                const actualStartMins = sHour * 60 + sMin;
+                const actualStartMins = start.getHours() * 60 + start.getMinutes();
                 startMinutesToday = Math.max(WORK_START_TOTAL_MINS, actualStartMins);
                 startMinutesToday = Math.min(WORK_END_TOTAL_MINS, startMinutesToday);
             }
 
             let endMinutesToday = WORK_END_TOTAL_MINS;
             if (isEndDay) {
-                const eHour = end.getHours();
-                const eMin = end.getMinutes();
-                const actualEndMins = eHour * 60 + eMin;
+                const actualEndMins = end.getHours() * 60 + end.getMinutes();
                 endMinutesToday = Math.min(WORK_END_TOTAL_MINS, actualEndMins);
                 endMinutesToday = Math.max(WORK_START_TOTAL_MINS, endMinutesToday);
             }
 
             if (endMinutesToday > startMinutesToday) {
-                totalWorkingMinutes += (endMinutesToday - startMinutesToday);
+                let workedMinsToday = endMinutesToday - startMinutesToday;
+                // Subtract overlap with break window (12:00 - 13:00)
+                const breakOverlap = Math.max(0, Math.min(endMinutesToday, BREAK_END_MINS) - Math.max(startMinutesToday, BREAK_START_MINS));
+                workedMinsToday -= breakOverlap;
+                if (workedMinsToday > 0) {
+                    totalWorkingMinutes += workedMinsToday;
+                }
             }
         }
 
@@ -283,10 +282,9 @@ exports.getDashboardStats = async (req, res) => {
         }
 
         // 7. Initial Response Speed (Sarpras Only)
-        const respondedSarprasTasks = await prisma.maintenance.findMany({
+        const allSarprasReports = await prisma.maintenance.findMany({
             where: {
                 targetDept: 'SARPRAS',
-                firstRespondedAt: { not: null },
                 createdAt: { gte: startOfPeriod, lte: endOfPeriod }
             },
             select: {
@@ -298,7 +296,10 @@ exports.getDashboardStats = async (req, res) => {
 
         const initialResponseStats = {
             overallAvgHours: 0,
+            totalReports: allSarprasReports.length,
             totalResponded: 0,
+            respondedUnder48hCount: 0,
+            respondedUnder48hPercent: 0,
             byUrgency: {
                 NORMAL: { avgHours: 0, count: 0 },
                 URGENT: { avgHours: 0, count: 0 },
@@ -308,13 +309,17 @@ exports.getDashboardStats = async (req, res) => {
 
         let totalHoursAll = 0;
         let validRespondedCount = 0;
+        let respondedUnder48hCount = 0;
 
-        respondedSarprasTasks.forEach(task => {
+        allSarprasReports.forEach(task => {
             if (task.createdAt && task.firstRespondedAt) {
                 const diffHours = calculateBusinessHoursDiff(task.createdAt, task.firstRespondedAt);
 
                 totalHoursAll += diffHours;
                 validRespondedCount++;
+                if (diffHours < 48) {
+                    respondedUnder48hCount++;
+                }
 
                 const urgency = task.urgency || 'NORMAL';
                 if (initialResponseStats.byUrgency[urgency]) {
@@ -329,6 +334,10 @@ exports.getDashboardStats = async (req, res) => {
             initialResponseStats.overallAvgHours = totalHoursAll / validRespondedCount;
         }
         initialResponseStats.totalResponded = validRespondedCount;
+        initialResponseStats.respondedUnder48hCount = respondedUnder48hCount;
+        initialResponseStats.respondedUnder48hPercent = allSarprasReports.length > 0
+            ? (respondedUnder48hCount / allSarprasReports.length) * 100
+            : 0;
 
         res.json({
             periodInfo: {

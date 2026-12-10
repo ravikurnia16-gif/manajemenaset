@@ -349,7 +349,7 @@ const MaintenanceDashboard = () => {
                             <Clock className="text-blue-500" size={20} />
                             <div>
                                 <h3 className="text-base font-bold text-slate-800">Kecepatan Respon Awal (Sarpras)</h3>
-                                <p className="text-xs text-slate-500">Rata-rata waktu respon pertama (Setujui/Tolak) — jam kerja Senin-Jumat (07.15 - 16.15 WIB)</p>
+                                <p className="text-xs text-slate-500">Respon pertama (Setujui/Tolak) — Senin–Jumat 07.15–16.15 WIB (istirahat 12.00–13.00)</p>
                             </div>
                         </div>
                         <span className="text-xs font-semibold text-slate-500 bg-white border border-slate-200 px-2.5 py-1 rounded-lg">
@@ -357,7 +357,18 @@ const MaintenanceDashboard = () => {
                         </span>
                     </div>
                     
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+                        <div className="bg-white rounded-xl border border-emerald-200 p-5 shadow-sm border-l-4 border-l-emerald-500">
+                            <p className="text-slate-500 text-sm font-semibold mb-1">Respon &lt; 48 Jam Kerja</p>
+                            <h3 className="text-2xl font-black text-emerald-700">
+                                {(stats.initialResponseStats?.respondedUnder48hPercent || 0).toFixed(1)}
+                                <span className="text-sm font-bold text-emerald-600">%</span>
+                            </h3>
+                            <p className="text-xs text-slate-500 mt-1">
+                                {stats.initialResponseStats?.respondedUnder48hCount || 0} dari {stats.initialResponseStats?.totalReports || 0} laporan
+                            </p>
+                        </div>
+
                         <div className="bg-white rounded-xl border border-blue-100 p-5 shadow-sm border-l-4 border-l-blue-500">
                             <p className="text-slate-500 text-sm font-semibold mb-1">Rata-rata Keseluruhan</p>
                             <h3 className="text-2xl font-black text-blue-700">{(stats.initialResponseStats?.overallAvgHours || 0).toFixed(1)} <span className="text-sm font-medium text-slate-500">Jam</span></h3>
