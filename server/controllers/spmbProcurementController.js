@@ -143,6 +143,12 @@ exports.list = async (req, res) => {
     }
 };
 
+function defaultTargetDateForAcademicYear(academicYear) {
+    const parts = String(academicYear || '').split('/');
+    const endYear = parseInt(parts[1], 10) || (parseInt(parts[0], 10) ? parseInt(parts[0], 10) + 1 : new Date().getFullYear() + 1);
+    return new Date(endYear, 5, 25); // 25 Juni
+}
+
 exports.create = async (req, res) => {
     try {
         const {
@@ -157,34 +163,39 @@ exports.create = async (req, res) => {
             orderDate,
             targetDate,
             actualDate,
+            progressPercent,
             status,
             picName,
             notes
         } = req.body;
 
         if (!itemName || !String(itemName).trim()) {
-            return res.status(400).json({ error: 'Nama item / paket pengadaan SPMB wajib diisi.' });
-        }
-        if (!targetDate) {
-            return res.status(400).json({ error: 'Tanggal target selesai (deadline) wajib diisi.' });
+            return res.status(400).json({ error: 'Nama pengadaan SPMB wajib diisi.' });
         }
 
-        const effectiveStatus = status || (actualDate ? 'SELESAI' : 'PROSES');
+        const cleanAcYear = String(academicYear || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`).trim();
+        const parsedPct = Math.min(100, Math.max(0, parseInt(progressPercent, 10) || 0));
+        const effectiveStatus = status === 'DIBATALKAN'
+            ? 'DIBATALKAN'
+            : ((actualDate || parsedPct >= 100 || status === 'SELESAI') ? 'SELESAI' : (status || 'PROSES'));
+        const finalPct = effectiveStatus === 'SELESAI' ? 100 : parsedPct;
+
         const created = await prisma.spmbProcurement.create({
             data: {
-                academicYear: String(academicYear || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`).trim(),
-                unitName: String(unitName || 'Semua Unit / Yayasan').trim(),
-                category: String(category || 'Seragam').trim(),
+                academicYear: cleanAcYear,
+                unitName: String(unitName || 'Semua Unit Pendidikan').trim(),
+                category: String(category || 'SPMB').trim(),
                 itemName: String(itemName).trim(),
                 vendorName: vendorName ? String(vendorName).trim() : null,
                 quantity: Math.max(1, parseInt(quantity, 10) || 1),
                 unitLabel: String(unitLabel || 'paket').trim(),
                 budgetAmount: parseFloat(budgetAmount) || 0,
                 orderDate: orderDate ? new Date(orderDate) : null,
-                targetDate: new Date(targetDate),
+                targetDate: targetDate ? new Date(targetDate) : defaultTargetDateForAcademicYear(cleanAcYear),
                 actualDate: effectiveStatus === 'SELESAI'
                     ? (actualDate ? new Date(actualDate) : new Date())
                     : (actualDate ? new Date(actualDate) : null),
+                progressPercent: finalPct,
                 status: effectiveStatus,
                 picName: picName ? String(picName).trim() : null,
                 notes: notes ? String(notes).trim() : null,
@@ -218,12 +229,26 @@ exports.update = async (req, res) => {
             orderDate,
             targetDate,
             actualDate,
+            progressPercent,
             status,
             picName,
             notes
         } = req.body;
 
-        const nextStatus = status || existing.status;
+        const parsedPct = progressPercent !== undefined
+            ? Math.min(100, Math.max(0, parseInt(progressPercent, 10) || 0))
+            : existing.progressPercent;
+
+        let nextStatus = status || existing.status;
+        if (nextStatus !== 'DIBATALKAN') {
+            if (actualDate || parsedPct >= 100 || nextStatus === 'SELESAI') {
+                nextStatus = 'SELESAI';
+            } else if (existing.status === 'SELESAI' && actualDate === '' && parsedPct < 100) {
+                nextStatus = 'PROSES';
+            }
+        }
+        const finalPct = nextStatus === 'SELESAI' ? 100 : parsedPct;
+
         const nextActual = actualDate !== undefined
             ? (actualDate ? new Date(actualDate) : null)
             : (nextStatus === 'SELESAI' && !existing.actualDate ? new Date() : existing.actualDate);
@@ -242,6 +267,7 @@ exports.update = async (req, res) => {
                 ...(orderDate !== undefined ? { orderDate: orderDate ? new Date(orderDate) : null } : {}),
                 ...(targetDate !== undefined ? { targetDate: new Date(targetDate) } : {}),
                 actualDate: nextActual,
+                progressPercent: finalPct,
                 status: nextStatus,
                 ...(picName !== undefined ? { picName: picName ? String(picName).trim() : null } : {}),
                 ...(notes !== undefined ? { notes: notes ? String(notes).trim() : null } : {})
@@ -266,6 +292,7 @@ exports.markComplete = async (req, res) => {
             where: { id },
             data: {
                 status: 'SELESAI',
+                progressPercent: 100,
                 actualDate
             }
         });

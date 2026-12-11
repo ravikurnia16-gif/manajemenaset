@@ -1148,6 +1148,17 @@ async function createRoutineActivity(data, user) {
     const defaultStatus = frequency === 'SESUAI_KEBUTUHAN' ? 'SELESAI' : 'ON_PROGRESS';
     const resolvedStatus = resolveRoutineStatus(metricType, metricValue, metricTarget, data.status || defaultStatus, frequency);
     const entryDate = data.entryDate || range.nowWib.format('YYYY-MM-DD');
+    const actorName = user?.name || user?.username || 'Staff';
+    const initialLog = {
+        entryDate,
+        metricValue: metricValue || '-',
+        metricTarget: metricTarget || '',
+        status: resolvedStatus,
+        notes: data.notes ? String(data.notes).trim() : '',
+        photoUrl: data.photoUrl || null,
+        actorName,
+        loggedAt: new Date().toISOString()
+    };
 
     const created = await prisma.saranaRoutineActivity.create({
         data: {
@@ -1162,10 +1173,11 @@ async function createRoutineActivity(data, user) {
             notes: data.notes ? String(data.notes).trim() : null,
             photoUrl: data.photoUrl || null,
             entryDate,
+            entryLogs: [initialLog],
             periodStart: data.periodStart || range.periodStart,
             periodEnd: data.periodEnd || range.periodEnd,
             createdById: user?.id || null,
-            createdByName: user?.name || user?.username || null
+            createdByName: actorName
         }
     });
 
@@ -1204,6 +1216,18 @@ async function updateRoutineActivity(id, data, user) {
     );
     const todayYmd = getNowWIB().format('YYYY-MM-DD');
     const nextEntryDate = data.entryDate !== undefined ? data.entryDate : todayYmd;
+    const prevLogs = Array.isArray(existing.entryLogs) ? existing.entryLogs : [];
+    const newLog = {
+        entryDate: nextEntryDate,
+        metricValue: nextMetricValue || '-',
+        metricTarget: nextMetricTarget || '',
+        status: nextStatus,
+        notes: data.notes !== undefined ? String(data.notes || '').trim() : (existing.notes || ''),
+        photoUrl: data.photoUrl !== undefined ? data.photoUrl : (existing.photoUrl || null),
+        actorName: user?.name || user?.username || 'Staff',
+        loggedAt: new Date().toISOString()
+    };
+    const nextLogs = [newLog, ...prevLogs];
 
     const updated = await prisma.saranaRoutineActivity.update({
         where: { id: itemId },
@@ -1216,6 +1240,7 @@ async function updateRoutineActivity(id, data, user) {
             metricTarget: nextMetricTarget,
             status: nextStatus,
             entryDate: nextEntryDate,
+            entryLogs: nextLogs,
             ...(data.notes !== undefined ? { notes: data.notes ? String(data.notes).trim() : null } : {}),
             ...(data.photoUrl !== undefined ? { photoUrl: data.photoUrl } : {})
         }

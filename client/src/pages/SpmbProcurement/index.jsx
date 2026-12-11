@@ -7,14 +7,6 @@ import {
 } from 'lucide-react';
 import api from '../../lib/axios';
 
-const CATEGORIES = ['Seragam', 'Buku & Modul', 'Perlengkapan Siswa', 'Sarana Kelas', 'Lainnya'];
-const STATUS_OPTIONS = [
-    { value: 'PERENCANAAN', label: 'Perencanaan' },
-    { value: 'PROSES', label: 'Dalam Proses' },
-    { value: 'SELESAI', label: 'Selesai / Diterima' },
-    { value: 'DIBATALKAN', label: 'Dibatalkan' }
-];
-
 const formatDate = (val) => {
     if (!val) return '-';
     return new Date(val).toLocaleDateString('id-ID', {
@@ -22,7 +14,11 @@ const formatDate = (val) => {
     });
 };
 
-const formatRp = (val) => `Rp ${(Number(val) || 0).toLocaleString('id-ID')}`;
+const getDefaultTargetDate = (acYear) => {
+    const parts = String(acYear || '').split('/');
+    const endYr = parseInt(parts[1], 10) || (parseInt(parts[0], 10) ? parseInt(parts[0], 10) + 1 : new Date().getFullYear() + 1);
+    return `${endYr}-06-25`;
+};
 
 const TIMELINESS_BADGE = {
     ON_TIME: 'bg-emerald-100 text-emerald-700 border-emerald-200',
@@ -37,6 +33,7 @@ export default function SpmbProcurementPage() {
     const defaultAcYear = `${curYear}/${curYear + 1}`;
 
     const [items, setItems] = useState([]);
+    const [units, setUnits] = useState([]);
     const [academicYears, setAcademicYears] = useState([defaultAcYear]);
     const [kpi, setKpi] = useState({
         totalAll: 0,
@@ -46,14 +43,12 @@ export default function SpmbProcurementPage() {
         lateCount: 0,
         overdueCount: 0,
         inProgressCount: 0,
-        onTimePercent: 0,
-        completedOnTimePercent: 0
+        onTimePercent: 0
     });
     const [loading, setLoading] = useState(true);
 
     // Filters
     const [academicYear, setAcademicYear] = useState(defaultAcYear);
-    const [categoryFilter, setCategoryFilter] = useState('ALL');
     const [timelinessFilter, setTimelinessFilter] = useState('ALL');
     const [search, setSearch] = useState('');
 
@@ -61,8 +56,15 @@ export default function SpmbProcurementPage() {
     const [showModal, setShowModal] = useState(false);
     const [saving, setSaving] = useState(false);
     const [form, setForm] = useState({});
-    const [completeModal, setCompleteModal] = useState(null); // { item, actualDate }
+    const [completeModal, setCompleteModal] = useState(null);
     const [toast, setToast] = useState(null);
+
+    const currentUser = (() => {
+        try { return JSON.parse(localStorage.getItem('user') || '{}'); } catch { return {}; }
+    })();
+    const canEditSpmb =
+        ['SUPER_ADMIN', 'ADMIN_ASET'].includes(currentUser.role) ||
+        (currentUser.position || '').toLowerCase().includes('kepala bidang sarana');
 
     const showToast = (message, type = 'success') => {
         setToast({ message, type });
@@ -75,7 +77,6 @@ export default function SpmbProcurementPage() {
             const res = await api.get('/spmb-procurements', {
                 params: {
                     academicYear,
-                    category: categoryFilter,
                     timeliness: timelinessFilter,
                     search: search.trim() || undefined
                 }
@@ -90,38 +91,46 @@ export default function SpmbProcurementPage() {
         } finally {
             setLoading(false);
         }
-    }, [academicYear, categoryFilter, timelinessFilter, search]);
+    }, [academicYear, timelinessFilter, search]);
 
     useEffect(() => {
         fetchList();
     }, [fetchList]);
 
+    useEffect(() => {
+        api.get('/master/units')
+            .then((res) => setUnits(Array.isArray(res.data) ? res.data : []))
+            .catch(() => {});
+    }, []);
+
     const openCreateModal = () => {
+        const acYr = academicYear === 'ALL' ? defaultAcYear : academicYear;
         setForm({
-            academicYear: academicYear === 'ALL' ? defaultAcYear : academicYear,
-            unitName: 'Semua Unit / Yayasan',
-            category: 'Seragam',
+            academicYear: acYr,
+            unitName: 'Semua Unit Pendidikan',
             itemName: '',
-            vendorName: '',
             quantity: 1,
             unitLabel: 'paket',
-            budgetAmount: '',
             orderDate: new Date().toISOString().split('T')[0],
-            targetDate: '',
+            targetDate: getDefaultTargetDate(acYr),
             actualDate: '',
-            status: 'PROSES',
-            picName: '',
-            notes: ''
+            progressPercent: 0
         });
         setShowModal(true);
     };
 
     const openEditModal = (row) => {
         setForm({
-            ...row,
+            id: row.id,
+            academicYear: row.academicYear,
+            unitName: row.unitName || 'Semua Unit Pendidikan',
+            itemName: row.itemName,
+            quantity: row.quantity || 1,
+            unitLabel: row.unitLabel || 'paket',
             orderDate: row.orderDate ? new Date(row.orderDate).toISOString().split('T')[0] : '',
-            targetDate: row.targetDate ? new Date(row.targetDate).toISOString().split('T')[0] : '',
-            actualDate: row.actualDate ? new Date(row.actualDate).toISOString().split('T')[0] : ''
+            targetDate: row.targetDate ? new Date(row.targetDate).toISOString().split('T')[0] : getDefaultTargetDate(row.academicYear),
+            actualDate: row.actualDate ? new Date(row.actualDate).toISOString().split('T')[0] : '',
+            progressPercent: row.progressPercent ?? (row.status === 'SELESAI' ? 100 : 0)
         });
         setShowModal(true);
     };
@@ -154,7 +163,7 @@ export default function SpmbProcurementPage() {
             await api.post(`/spmb-procurements/${completeModal.item.id}/complete`, {
                 actualDate: completeModal.actualDate
             });
-            showToast('Pengadaan SPMB ditandai Selesai.');
+            showToast('Pengadaan SPMB ditandai Selesai (100%).');
             setCompleteModal(null);
             fetchList();
         } catch (err) {
@@ -165,7 +174,7 @@ export default function SpmbProcurementPage() {
     };
 
     const handleDelete = async (row) => {
-        if (!window.confirm(`Hapus pemantauan "${row.itemName}"?`)) return;
+        if (!window.confirm(`Hapus pengadaan "${row.itemName}"?`)) return;
         try {
             await api.delete(`/spmb-procurements/${row.id}`);
             showToast('Data berhasil dihapus.');
@@ -190,19 +199,19 @@ export default function SpmbProcurementPage() {
 
         autoTable(doc, {
             startY: 28,
-            head: [['Tahun', 'Kategori', 'Paket / Item Pengadaan', 'Unit', 'Vendor', 'Qty', 'Target Selesai', 'Realisasi', 'Ketepatan Waktu']],
+            head: [['Tahun Ajaran', 'Nama Pengadaan', 'Unit Pemesan', 'Jumlah', 'Tgl Mulai', 'Target Selesai', 'Tgl Realisasi', 'Progres (%)', 'Ketepatan Waktu']],
             body: items.map((it) => [
                 it.academicYear,
-                it.category,
                 it.itemName,
-                it.unitName,
-                it.vendorName || '-',
-                `${it.quantity} ${it.unitLabel}`,
+                it.unitName || 'Semua Unit Pendidikan',
+                `${it.quantity || 1} ${it.unitLabel || 'paket'}`,
+                formatDate(it.orderDate),
                 formatDate(it.targetDate),
                 formatDate(it.actualDate),
+                `${it.progressPercent ?? (it.status === 'SELESAI' ? 100 : 0)}%`,
                 it.label
             ]),
-            styles: { fontSize: 8 },
+            styles: { fontSize: 8.5 },
             headStyles: { fillColor: [30, 64, 175] }
         });
 
@@ -232,7 +241,7 @@ export default function SpmbProcurementPage() {
                     </div>
                     <h1 className="text-2xl font-extrabold text-slate-900">Ketepatan Waktu Pengadaan SPMB</h1>
                     <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                        Rumus KPI: <strong className="text-slate-700">(Pengadaan Selesai Tepat Waktu ÷ Total Pengadaan SPMB) × 100%</strong> • Modul pemantauan mandiri.
+                        Target selesai default setiap <strong>25 Juni</strong> per tahun ajaran • Rumus KPI: <strong>(Selesai Tepat Waktu ÷ Total Pengadaan) × 100%</strong>.
                     </p>
                 </div>
 
@@ -245,13 +254,15 @@ export default function SpmbProcurementPage() {
                     >
                         <Download size={15} /> Export PDF
                     </button>
-                    <button
-                        type="button"
-                        onClick={openCreateModal}
-                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold shadow-sm"
-                    >
-                        <Plus size={16} /> Tambah Pengadaan SPMB
-                    </button>
+                    {canEditSpmb && (
+                        <button
+                            type="button"
+                            onClick={openCreateModal}
+                            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold shadow-sm"
+                        >
+                            <Plus size={16} /> Tambah Pengadaan SPMB
+                        </button>
+                    )}
                 </div>
             </div>
 
@@ -264,26 +275,26 @@ export default function SpmbProcurementPage() {
                     </div>
                     <div className="text-3xl font-black mt-2">{kpi.onTimePercent}%</div>
                     <p className="text-xs text-blue-100 mt-1">
-                        {kpi.onTimeCount} tepat waktu dari {kpi.totalActive} total aktif
+                        {kpi.onTimeCount} tepat waktu dari {kpi.totalActive} proyek
                     </p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm border-l-4 border-l-emerald-500">
                     <div className="text-xs font-bold text-slate-500 uppercase">Selesai Tepat Waktu</div>
                     <div className="text-3xl font-black text-emerald-700 mt-2">{kpi.onTimeCount}</div>
-                    <p className="text-xs text-slate-400 mt-1">Realisasi ≤ Tanggal Target</p>
+                    <p className="text-xs text-slate-400 mt-1">Realisasi ≤ Target (25 Juni)</p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm border-l-4 border-l-red-500">
                     <div className="text-xs font-bold text-slate-500 uppercase">Terlambat / Lewat Target</div>
                     <div className="text-3xl font-black text-red-600 mt-2">{kpi.lateCount + kpi.overdueCount}</div>
                     <p className="text-xs text-slate-400 mt-1">
-                        {kpi.lateCount} selesai telat • {kpi.overdueCount} belum selesai lewat target
+                        {kpi.lateCount} selesai telat • {kpi.overdueCount} lewat target
                     </p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm border-l-4 border-l-sky-500">
-                    <div className="text-xs font-bold text-slate-500 uppercase">Dalam Proses (On Track)</div>
+                    <div className="text-xs font-bold text-slate-500 uppercase">Dalam Proses</div>
                     <div className="text-3xl font-black text-sky-700 mt-2">{kpi.inProgressCount}</div>
                     <p className="text-xs text-slate-400 mt-1">Masih dalam batas waktu target</p>
                 </div>
@@ -304,16 +315,6 @@ export default function SpmbProcurementPage() {
                             ))}
                         </select>
                         <select
-                            value={categoryFilter}
-                            onChange={(e) => setCategoryFilter(e.target.value)}
-                            className="px-3 py-2 text-xs font-bold bg-white border border-slate-200 rounded-xl outline-none"
-                        >
-                            <option value="ALL">Semua Kategori</option>
-                            {CATEGORIES.map((c) => (
-                                <option key={c} value={c}>{c}</option>
-                            ))}
-                        </select>
-                        <select
                             value={timelinessFilter}
                             onChange={(e) => setTimelinessFilter(e.target.value)}
                             className="px-3 py-2 text-xs font-bold bg-white border border-slate-200 rounded-xl outline-none"
@@ -321,7 +322,7 @@ export default function SpmbProcurementPage() {
                             <option value="ALL">Semua Status Waktu</option>
                             <option value="ON_TIME">Tepat Waktu</option>
                             <option value="LATE">Selesai Terlambat</option>
-                            <option value="OVERDUE">Lewat Target (Belum Selesai)</option>
+                            <option value="OVERDUE">Lewat Target</option>
                             <option value="IN_PROGRESS">Dalam Proses</option>
                         </select>
                     </div>
@@ -333,7 +334,7 @@ export default function SpmbProcurementPage() {
                                 type="text"
                                 value={search}
                                 onChange={(e) => setSearch(e.target.value)}
-                                placeholder="Cari item, unit, vendor, PIC..."
+                                placeholder="Cari nama pengadaan..."
                                 className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500/30"
                             />
                         </div>
@@ -353,210 +354,193 @@ export default function SpmbProcurementPage() {
                 ) : items.length === 0 ? (
                     <div className="p-12 text-center space-y-2">
                         <Clock size={34} className="mx-auto text-slate-300" />
-                        <h3 className="text-sm font-bold text-slate-700">Belum ada data pemantauan pengadaan SPMB</h3>
-                        <p className="text-xs text-slate-400">Klik "Tambah Pengadaan SPMB" untuk mulai mencatat target dan realisasi waktu pengadaan.</p>
+                        <h3 className="text-sm font-bold text-slate-700">Belum ada data pengadaan SPMB</h3>
+                        <p className="text-xs text-slate-400">Klik "Tambah Pengadaan SPMB" untuk mencatat proyek pengadaan dan target 25 Juni.</p>
                     </div>
                 ) : (
                     <div className="overflow-x-auto">
                         <table className="w-full text-xs text-left">
                             <thead className="bg-slate-50 text-slate-500 font-bold uppercase text-[10px] border-b border-slate-200">
                                 <tr>
-                                    <th className="px-4 py-3">Item / Paket SPMB</th>
-                                    <th className="px-4 py-3">Unit &amp; Kategori</th>
-                                    <th className="px-4 py-3">Vendor &amp; Qty</th>
+                                    <th className="px-4 py-3">Nama Pengadaan</th>
+                                    <th className="px-4 py-3">Unit Pemesan</th>
+                                    <th className="px-4 py-3">Jumlah</th>
+                                    <th className="px-4 py-3">Tahun Ajaran</th>
+                                    <th className="px-4 py-3">Tgl Mulai</th>
                                     <th className="px-4 py-3">Target Selesai</th>
-                                    <th className="px-4 py-3">Realisasi Selesai</th>
+                                    <th className="px-4 py-3">Tgl Realisasi</th>
+                                    <th className="px-4 py-3">Progres Proyek</th>
                                     <th className="px-4 py-3">Ketepatan Waktu</th>
-                                    <th className="px-4 py-3 text-right">Aksi</th>
+                                    {canEditSpmb && <th className="px-4 py-3 text-right">Aksi</th>}
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                                {items.map((it) => (
-                                    <tr key={it.id} className="hover:bg-slate-50/70">
-                                        <td className="px-4 py-3">
-                                            <div className="font-bold text-slate-900 text-sm">{it.itemName}</div>
-                                            <div className="text-[11px] text-slate-400">
-                                                TA {it.academicYear} {it.picName ? `• PIC: ${it.picName}` : ''}
-                                                {it.budgetAmount > 0 ? ` • ${formatRp(it.budgetAmount)}` : ''}
-                                            </div>
-                                            {it.notes && <div className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">{it.notes}</div>}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <div className="font-semibold text-slate-800">{it.unitName}</div>
-                                            <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
-                                                {it.category}
-                                            </span>
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <div className="font-semibold text-slate-700">{it.vendorName || '-'}</div>
-                                            <div className="text-[11px] text-slate-400">{it.quantity} {it.unitLabel}</div>
-                                        </td>
-                                        <td className="px-4 py-3 font-bold text-slate-800">
-                                            {formatDate(it.targetDate)}
-                                        </td>
-                                        <td className="px-4 py-3 text-slate-700 font-semibold">
-                                            {it.actualDate ? formatDate(it.actualDate) : <span className="text-slate-400 italic">Belum selesai</span>}
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-extrabold border ${TIMELINESS_BADGE[it.timeliness] || TIMELINESS_BADGE.IN_PROGRESS}`}>
-                                                {it.label}
-                                            </span>
-                                        </td>
-                                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                                            <div className="inline-flex items-center gap-1.5">
-                                                {it.status !== 'SELESAI' && it.status !== 'DIBATALKAN' && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setCompleteModal({ item: it, actualDate: new Date().toISOString().split('T')[0] })}
-                                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-bold"
-                                                        title="Tandai Selesai / Diterima"
-                                                    >
-                                                        <Check size={13} /> Selesai
-                                                    </button>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => openEditModal(it)}
-                                                    className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100"
-                                                    title="Edit"
-                                                >
-                                                    <Edit2 size={14} />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleDelete(it)}
-                                                    className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100"
-                                                    title="Hapus"
-                                                >
-                                                    <Trash2 size={14} />
-                                                </button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))}
+                                {items.map((it) => {
+                                    const pct = it.progressPercent ?? (it.status === 'SELESAI' ? 100 : 0);
+                                    return (
+                                        <tr key={it.id} className="hover:bg-slate-50/70">
+                                            <td className="px-4 py-3 font-bold text-slate-900 text-sm">{it.itemName}</td>
+                                            <td className="px-4 py-3 font-semibold text-slate-700">{it.unitName || 'Semua Unit Pendidikan'}</td>
+                                            <td className="px-4 py-3 font-bold text-slate-800 whitespace-nowrap">{it.quantity || 1} {it.unitLabel || 'paket'}</td>
+                                            <td className="px-4 py-3 font-semibold text-slate-700">TA {it.academicYear}</td>
+                                            <td className="px-4 py-3 text-slate-600">{formatDate(it.orderDate)}</td>
+                                            <td className="px-4 py-3 font-bold text-slate-800">{formatDate(it.targetDate)}</td>
+                                            <td className="px-4 py-3 font-semibold text-slate-700">
+                                                {it.actualDate ? formatDate(it.actualDate) : <span className="text-slate-400 italic">-</span>}
+                                            </td>
+                                            <td className="px-4 py-3 w-44">
+                                                <div className="flex items-center gap-2">
+                                                    <div className="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden">
+                                                        <div
+                                                            className={`h-full rounded-full ${pct >= 100 ? 'bg-emerald-500' : 'bg-blue-600'}`}
+                                                            style={{ width: `${pct}%` }}
+                                                        />
+                                                    </div>
+                                                    <span className="font-black text-slate-800 w-9 text-right">{pct}%</span>
+                                                </div>
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-extrabold border ${TIMELINESS_BADGE[it.timeliness] || TIMELINESS_BADGE.IN_PROGRESS}`}>
+                                                    {it.label}
+                                                </span>
+                                            </td>
+                                            {canEditSpmb && (
+                                                <td className="px-4 py-3 text-right whitespace-nowrap">
+                                                    <div className="inline-flex items-center gap-1.5">
+                                                        {it.status !== 'SELESAI' && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setCompleteModal({ item: it, actualDate: new Date().toISOString().split('T')[0] })}
+                                                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-bold"
+                                                                title="Tandai Selesai 100%"
+                                                            >
+                                                                <Check size={13} /> Selesai
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openEditModal(it)}
+                                                            className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100"
+                                                            title="Edit"
+                                                        >
+                                                            <Edit2 size={14} />
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleDelete(it)}
+                                                            className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100"
+                                                            title="Hapus"
+                                                        >
+                                                            <Trash2 size={14} />
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            )}
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>
                 )}
             </div>
 
-            {/* Modal Tambah / Edit Pengadaan SPMB */}
+            {/* Modal Tambah / Edit Pengadaan SPMB (Minimal & Terfokus) */}
             {showModal && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
                     <form
                         onSubmit={handleSubmit}
-                        className="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden animate-in zoom-in-95 duration-150"
+                        className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-150"
                     >
                         <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
                             <div>
                                 <div className="text-[11px] font-bold uppercase text-slate-300">Pemantauan Pengadaan SPMB</div>
-                                <h3 className="text-base font-extrabold">{form.id ? 'Edit Data Pengadaan SPMB' : 'Tambah Pengadaan SPMB'}</h3>
+                                <h3 className="text-base font-extrabold">{form.id ? 'Edit Pengadaan SPMB' : 'Tambah Pengadaan SPMB'}</h3>
                             </div>
                             <button type="button" onClick={() => setShowModal(false)} className="p-1.5 hover:bg-white/15 rounded-lg">
                                 <X size={18} />
                             </button>
                         </div>
 
-                        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Tahun Ajaran *</label>
-                                    <input
-                                        type="text"
-                                        required
-                                        value={form.academicYear || ''}
-                                        onChange={(e) => setForm((p) => ({ ...p, academicYear: e.target.value }))}
-                                        placeholder="2026/2027"
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Kategori *</label>
-                                    <select
-                                        value={form.category || 'Seragam'}
-                                        onChange={(e) => setForm((p) => ({ ...p, category: e.target.value }))}
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white"
-                                    >
-                                        {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-                                    </select>
-                                </div>
+                        <div className="p-5 space-y-4">
+                            <div>
+                                <label className="block text-xs font-bold text-slate-700 mb-1">Tahun Ajaran *</label>
+                                <input
+                                    type="text"
+                                    required
+                                    value={form.academicYear || ''}
+                                    onChange={(e) => {
+                                        const val = e.target.value;
+                                        setForm((p) => ({
+                                            ...p,
+                                            academicYear: val,
+                                            targetDate: /^\d{4}\/\d{4}$/.test(val.trim())
+                                                ? getDefaultTargetDate(val.trim())
+                                                : p.targetDate
+                                        }));
+                                    }}
+                                    placeholder="2026/2027"
+                                    className="w-full px-3 py-2 text-xs font-bold border border-slate-300 rounded-xl"
+                                />
                             </div>
 
                             <div>
-                                <label className="block text-xs font-bold text-slate-700 mb-1">Nama Paket / Item Pengadaan SPMB *</label>
+                                <label className="block text-xs font-bold text-slate-700 mb-1">Nama Pengadaan *</label>
                                 <input
                                     type="text"
                                     required
                                     value={form.itemName || ''}
                                     onChange={(e) => setForm((p) => ({ ...p, itemName: e.target.value }))}
-                                    placeholder="Contoh: Paket Seragam Siswa Baru SD IT 1"
+                                    placeholder="Contoh: Pengadaan Seragam SPMB 2026/2027"
                                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
                                 />
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Unit Pendidikan</label>
-                                    <input
-                                        type="text"
-                                        value={form.unitName || ''}
+                            <div className="grid grid-cols-12 gap-2.5">
+                                <div className="col-span-6">
+                                    <label className="block text-xs font-bold text-slate-700 mb-1">Unit yang Memesan *</label>
+                                    <select
+                                        value={form.unitName || 'Semua Unit Pendidikan'}
                                         onChange={(e) => setForm((p) => ({ ...p, unitName: e.target.value }))}
-                                        placeholder="Semua Unit / SD IT 1 / SMP IT..."
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
-                                    />
+                                        className="w-full px-2.5 py-2 text-xs font-semibold border border-slate-300 rounded-xl bg-white"
+                                    >
+                                        <option value="Semua Unit Pendidikan">Semua Unit Pendidikan</option>
+                                        {units.map((u) => (
+                                            <option key={u.id} value={u.name}>{u.name}</option>
+                                        ))}
+                                    </select>
                                 </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Vendor / Penyedia</label>
-                                    <input
-                                        type="text"
-                                        value={form.vendorName || ''}
-                                        onChange={(e) => setForm((p) => ({ ...p, vendorName: e.target.value }))}
-                                        placeholder="Nama vendor (opsional)"
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-3 gap-3">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Jumlah</label>
+                                <div className="col-span-3">
+                                    <label className="block text-xs font-bold text-slate-700 mb-1">Jumlah *</label>
                                     <input
                                         type="number"
                                         min="1"
-                                        value={form.quantity || 1}
+                                        required
+                                        value={form.quantity ?? 1}
                                         onChange={(e) => setForm((p) => ({ ...p, quantity: e.target.value }))}
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
+                                        className="w-full px-2.5 py-2 text-xs font-bold border border-slate-300 rounded-xl"
                                     />
                                 </div>
-                                <div>
+                                <div className="col-span-3">
                                     <label className="block text-xs font-bold text-slate-700 mb-1">Satuan</label>
                                     <input
                                         type="text"
                                         value={form.unitLabel || 'paket'}
                                         onChange={(e) => setForm((p) => ({ ...p, unitLabel: e.target.value }))}
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Anggaran (Rp)</label>
-                                    <input
-                                        type="number"
-                                        value={form.budgetAmount || ''}
-                                        onChange={(e) => setForm((p) => ({ ...p, budgetAmount: e.target.value }))}
-                                        placeholder="0"
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
+                                        placeholder="paket / pcs"
+                                        className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-xl"
                                     />
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-blue-50/70 border border-blue-200">
+                            <div className="grid grid-cols-3 gap-2.5 p-3 rounded-xl bg-blue-50/70 border border-blue-200">
                                 <div>
-                                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Tgl Mulai / Order</label>
+                                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Tanggal Mulai</label>
                                     <input
                                         type="date"
                                         value={form.orderDate || ''}
                                         onChange={(e) => setForm((p) => ({ ...p, orderDate: e.target.value }))}
-                                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                                        className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                                     />
                                 </div>
                                 <div>
@@ -566,53 +550,63 @@ export default function SpmbProcurementPage() {
                                         required
                                         value={form.targetDate || ''}
                                         onChange={(e) => setForm((p) => ({ ...p, targetDate: e.target.value }))}
-                                        className="w-full px-2.5 py-1.5 text-xs border border-blue-300 rounded-lg bg-white font-bold"
+                                        className="w-full px-2 py-1.5 text-xs border border-blue-300 rounded-lg bg-white font-bold"
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-[11px] font-bold text-emerald-900 mb-1">Realisasi Selesai</label>
+                                    <label className="block text-[11px] font-bold text-emerald-900 mb-1">Tgl Realisasi</label>
                                     <input
                                         type="date"
                                         value={form.actualDate || ''}
-                                        onChange={(e) => setForm((p) => ({ ...p, actualDate: e.target.value }))}
-                                        className="w-full px-2.5 py-1.5 text-xs border border-emerald-300 rounded-lg bg-white"
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setForm((p) => ({
+                                                ...p,
+                                                actualDate: val,
+                                                progressPercent: val ? 100 : p.progressPercent
+                                            }));
+                                        }}
+                                        className="w-full px-2 py-1.5 text-xs border border-emerald-300 rounded-lg bg-white"
                                     />
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">Status</label>
-                                    <select
-                                        value={form.status || 'PROSES'}
-                                        onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white"
-                                    >
-                                        {STATUS_OPTIONS.map((s) => (
-                                            <option key={s.value} value={s.value}>{s.label}</option>
-                                        ))}
-                                    </select>
+                            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                                <div className="flex items-center justify-between">
+                                    <label className="text-xs font-bold text-slate-700">Persentase Proyek Pengadaan (%)</label>
+                                    <div className="flex items-center gap-1">
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            max="100"
+                                            value={form.progressPercent ?? 0}
+                                            onChange={(e) => {
+                                                const v = Math.min(100, Math.max(0, parseInt(e.target.value || 0, 10)));
+                                                setForm((p) => ({
+                                                    ...p,
+                                                    progressPercent: v,
+                                                    actualDate: v >= 100 && !p.actualDate ? new Date().toISOString().split('T')[0] : p.actualDate
+                                                }));
+                                            }}
+                                            className="w-16 px-2 py-1 text-xs font-black text-right border border-slate-300 rounded-lg bg-white"
+                                        />
+                                        <span className="text-xs font-bold text-slate-600">%</span>
+                                    </div>
                                 </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-700 mb-1">PIC / Penanggung Jawab</label>
-                                    <input
-                                        type="text"
-                                        value={form.picName || ''}
-                                        onChange={(e) => setForm((p) => ({ ...p, picName: e.target.value }))}
-                                        placeholder="Nama PIC"
-                                        className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 mb-1">Catatan</label>
-                                <textarea
-                                    rows={2}
-                                    value={form.notes || ''}
-                                    onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
-                                    placeholder="Kendala atau keterangan tambahan..."
-                                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl"
+                                <input
+                                    type="range"
+                                    min="0"
+                                    max="100"
+                                    value={form.progressPercent ?? 0}
+                                    onChange={(e) => {
+                                        const v = parseInt(e.target.value, 10);
+                                        setForm((p) => ({
+                                            ...p,
+                                            progressPercent: v,
+                                            actualDate: v >= 100 && !p.actualDate ? new Date().toISOString().split('T')[0] : p.actualDate
+                                        }));
+                                    }}
+                                    className="w-full accent-blue-600 cursor-pointer"
                                 />
                             </div>
                         </div>
@@ -646,7 +640,7 @@ export default function SpmbProcurementPage() {
                     >
                         <div className="px-5 py-4 bg-emerald-600 text-white flex items-center justify-between">
                             <div>
-                                <div className="text-[11px] font-bold uppercase text-emerald-100">Konfirmasi Selesai</div>
+                                <div className="text-[11px] font-bold uppercase text-emerald-100">Konfirmasi Selesai (100%)</div>
                                 <h3 className="text-sm font-extrabold line-clamp-1">{completeModal.item.itemName}</h3>
                             </div>
                             <button type="button" onClick={() => setCompleteModal(null)} className="p-1.5 hover:bg-white/15 rounded-lg">
@@ -658,7 +652,7 @@ export default function SpmbProcurementPage() {
                                 Target selesai: <strong className="text-slate-900">{formatDate(completeModal.item.targetDate)}</strong>
                             </div>
                             <div>
-                                <label className="block text-xs font-bold text-slate-700 mb-1">Tanggal Realisasi Selesai / Diterima *</label>
+                                <label className="block text-xs font-bold text-slate-700 mb-1">Tanggal Realisasi *</label>
                                 <input
                                     type="date"
                                     required

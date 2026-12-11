@@ -361,7 +361,7 @@ exports.getAllAssets = async (req, res) => {
                     category: true,
                     room: { include: { unit: true } },
                     unit: true,
-                    validatedBy: { select: { username: true } }
+                    validatedBy: { select: { id: true, name: true, username: true } }
                 },
                 orderBy: { createdAt: 'desc' }
             })

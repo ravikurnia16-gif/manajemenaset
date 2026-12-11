@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
     ClipboardList, Zap, Plus, Trash2, Edit3, Camera, Loader2,
     CheckCircle2, AlertTriangle, Calendar, Save, X, Image as ImageIcon,
-    Sparkles, ShieldCheck, Check, XCircle
+    Sparkles, ShieldCheck, Check, XCircle, History, ChevronDown, ChevronUp
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -75,6 +75,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const [obstacles, setObstacles] = useState([]);
     const [nextWeekPlans, setNextWeekPlans] = useState([]);
     const [routineTemplates, setRoutineTemplates] = useState([]);
+    const [expandedRoutineLogs, setExpandedRoutineLogs] = useState({});
     const [loading, setLoading] = useState(true);
 
     // Template Management Modal
@@ -720,15 +721,102 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                                     )}
                                                 </div>
 
-                                                {r.photoUrl && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setLightboxPhoto?.(getMediaUrl(r.photoUrl))}
-                                                        className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                                                    >
-                                                        <ImageIcon size={13} /> Lihat Foto Bukti
-                                                    </button>
-                                                )}
+                                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                                    {r.photoUrl ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setLightboxPhoto?.(getMediaUrl(r.photoUrl))}
+                                                            className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                                                        >
+                                                            <ImageIcon size={13} /> Lihat Foto Bukti
+                                                        </button>
+                                                    ) : <span />}
+
+                                                    {(() => {
+                                                        const logs = Array.isArray(r.entryLogs) && r.entryLogs.length > 0
+                                                            ? r.entryLogs
+                                                            : [{
+                                                                entryDate: r.entryDate,
+                                                                metricValue: r.metricValue || '-',
+                                                                metricTarget: r.metricTarget || '',
+                                                                status: r.status,
+                                                                notes: r.notes || '',
+                                                                photoUrl: r.photoUrl || null,
+                                                                actorName: r.createdByName || '-',
+                                                                loggedAt: r.updatedAt || r.createdAt
+                                                            }];
+                                                        const isOpen = Boolean(expandedRoutineLogs[r.id]);
+                                                        return (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setExpandedRoutineLogs((p) => ({ ...p, [r.id]: !p[r.id] }))}
+                                                                className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 hover:text-indigo-700 cursor-pointer"
+                                                            >
+                                                                <History size={12} />
+                                                                Riwayat Pengisian ({logs.length})
+                                                                {isOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                                            </button>
+                                                        );
+                                                    })()}
+                                                </div>
+
+                                                {expandedRoutineLogs[r.id] && (() => {
+                                                    const logs = Array.isArray(r.entryLogs) && r.entryLogs.length > 0
+                                                        ? r.entryLogs
+                                                        : [{
+                                                            entryDate: r.entryDate,
+                                                            metricValue: r.metricValue || '-',
+                                                            metricTarget: r.metricTarget || '',
+                                                            status: r.status,
+                                                            notes: r.notes || '',
+                                                            photoUrl: r.photoUrl || null,
+                                                            actorName: r.createdByName || '-',
+                                                            loggedAt: r.updatedAt || r.createdAt
+                                                        }];
+                                                    return (
+                                                        <div className="mt-2 pt-2 border-t border-slate-200/80 space-y-1.5">
+                                                            {logs.map((lg, lIdx) => (
+                                                                <div key={lIdx} className="p-2 rounded-lg bg-white border border-slate-200/80 text-[11px] flex items-start justify-between gap-2">
+                                                                    <div className="space-y-0.5 min-w-0 flex-1">
+                                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                                            <span className="font-bold text-slate-800">
+                                                                                {lg.entryDate ? dayjs(lg.entryDate).format('DD MMM YYYY') : '-'}
+                                                                            </span>
+                                                                            <span className="font-bold text-indigo-700">
+                                                                                {lg.metricValue || '-'}{lg.metricTarget ? ` / ${lg.metricTarget}` : ''}
+                                                                            </span>
+                                                                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                                                                lg.status === 'SELESAI'
+                                                                                    ? 'bg-emerald-100 text-emerald-700'
+                                                                                    : lg.status === 'BELUM'
+                                                                                        ? 'bg-rose-100 text-rose-700'
+                                                                                        : 'bg-blue-100 text-blue-700'
+                                                                            }`}>
+                                                                                {lg.status === 'SELESAI' ? 'Selesai' : lg.status === 'BELUM' ? 'Belum' : 'On Progress'}
+                                                                            </span>
+                                                                        </div>
+                                                                        {lg.notes && (
+                                                                            <p className="text-slate-600 italic">{lg.notes}</p>
+                                                                        )}
+                                                                        <p className="text-[10px] text-slate-400">
+                                                                            Oleh: {lg.actorName || '-'}
+                                                                            {lg.loggedAt ? ` • ${dayjs(lg.loggedAt).format('HH:mm')}` : ''}
+                                                                        </p>
+                                                                    </div>
+                                                                    {lg.photoUrl && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setLightboxPhoto?.(getMediaUrl(lg.photoUrl))}
+                                                                            className="text-[10px] font-bold text-blue-600 hover:underline shrink-0 cursor-pointer"
+                                                                        >
+                                                                            Foto
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    );
+                                                })()}
                                             </div>
                                         );
                                     })

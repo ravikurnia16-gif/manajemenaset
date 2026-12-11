@@ -2615,10 +2615,10 @@ const LaporanStaff = () => {
                         />
                     )}
 
-                    {/* TAB: RIWAYAT LAPORAN SAYA (EDIT ONLY, TIDAK BISA TAMBAH BARU) */}
+                    {/* TAB: RIWAYAT LAPORAN (KABID: SEMUA + NAMA PELAPOR; ADMIN ASET/STAF: MILIK MASING-MASING) */}
                     {activeTab === 'riwayat-laporan' && (
                         <TabErrorBoundary>
-                            <ReportHistoryTab />
+                            <ReportHistoryTab isKabid={isOnlyKabidSarana} user={user} />
                         </TabErrorBoundary>
                     )}
 

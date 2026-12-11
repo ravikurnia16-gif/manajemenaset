@@ -1,7 +1,7 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import dayjs from 'dayjs';
 import {
-    History, Loader2, ChevronDown, ChevronUp, Edit3, Save, X, Calendar
+    History, Loader2, ChevronDown, ChevronUp, Edit3, Save, X, Calendar, User
 } from 'lucide-react';
 import api from '../../../lib/axios';
 
@@ -29,10 +29,11 @@ function parseMeta(rep) {
     return rep.metadata || {};
 }
 
-export default function ReportHistoryTab({ onOpenDate }) {
+export default function ReportHistoryTab({ onOpenDate, isKabid = false, user = {} }) {
     const [historyStart, setHistoryStart] = useState(dayjs().subtract(29, 'day').format('YYYY-MM-DD'));
     const [historyEnd, setHistoryEnd] = useState(dayjs().format('YYYY-MM-DD'));
     const [reports, setReports] = useState([]);
+    const [staffFilter, setStaffFilter] = useState('ALL');
     const [loading, setLoading] = useState(false);
     const [expandedId, setExpandedId] = useState(null);
 
@@ -67,6 +68,32 @@ export default function ReportHistoryTab({ onOpenDate }) {
     useEffect(() => {
         fetchHistory();
     }, [fetchHistory]);
+
+    const reporterOptions = useMemo(() => {
+        if (!isKabid) return [];
+        const map = new Map();
+        reports.forEach((rep) => {
+            const uid = rep.userId || rep.user?.id;
+            if (!uid) return;
+            if (!map.has(String(uid))) {
+                map.set(String(uid), {
+                    id: String(uid),
+                    name: rep.user?.name || rep.user?.username || `User #${uid}`,
+                    position: rep.user?.position || ''
+                });
+            }
+        });
+        return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    }, [reports, isKabid]);
+
+    const visibleReports = useMemo(() => {
+        if (!isKabid) {
+            if (!user?.id) return reports;
+            return reports.filter((rep) => Number(rep.userId || rep.user?.id) === Number(user.id));
+        }
+        if (staffFilter === 'ALL') return reports;
+        return reports.filter((rep) => String(rep.userId || rep.user?.id) === String(staffFilter));
+    }, [reports, isKabid, user?.id, staffFilter]);
 
     const openEditModal = (rep) => {
         const meta = parseMeta(rep);
@@ -142,14 +169,30 @@ export default function ReportHistoryTab({ onOpenDate }) {
                     </span>
                     <div>
                         <h2 className="text-base font-black text-slate-800">
-                            Riwayat Laporan Saya ({reports.length})
+                            {isKabid ? `Riwayat Laporan Tim (${visibleReports.length})` : `Riwayat Laporan Saya (${visibleReports.length})`}
                         </h2>
                         <p className="text-xs text-slate-500">
-                            Menampilkan arsip &amp; riwayat laporan harian Anda. Anda hanya dapat mengedit laporan yang sudah ada (laporan baru terbentuk otomatis dari Proyek &amp; Non Proyek).
+                            {isKabid
+                                ? 'Menampilkan arsip & riwayat laporan harian seluruh tim beserta nama pelapor. Anda dapat memantau maupun mengedit laporan yang sudah ada.'
+                                : 'Menampilkan arsip & riwayat laporan harian Anda. Anda hanya dapat mengedit laporan yang sudah ada (laporan baru terbentuk otomatis dari Proyek & Non Proyek).'}
                         </p>
                     </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {isKabid && reporterOptions.length > 0 && (
+                        <select
+                            value={staffFilter}
+                            onChange={(e) => setStaffFilter(e.target.value)}
+                            className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none"
+                        >
+                            <option value="ALL">Semua Pelapor ({reporterOptions.length})</option>
+                            {reporterOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                    {opt.name}{opt.position ? ` — ${opt.position}` : ''}
+                                </option>
+                            ))}
+                        </select>
+                    )}
                     <Calendar size={14} className="text-slate-400" />
                     <input
                         type="date"
@@ -173,13 +216,13 @@ export default function ReportHistoryTab({ onOpenDate }) {
                     <Loader2 size={20} className="animate-spin text-indigo-600" />
                     Memuat riwayat laporan...
                 </div>
-            ) : reports.length === 0 ? (
+            ) : visibleReports.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-xs text-slate-500">
                     Belum ada riwayat laporan pada rentang tanggal ini.
                 </div>
             ) : (
                 <div className="space-y-2.5">
-                    {reports.map((rep) => {
+                    {visibleReports.map((rep) => {
                         const meta = parseMeta(rep);
                         const rDone = cleanList(meta.completedItems);
                         const rProg = cleanList(meta.inProgressItems);
@@ -197,6 +240,17 @@ export default function ReportHistoryTab({ onOpenDate }) {
                                             <span className="text-sm font-black text-slate-800">
                                                 {dayjs(rep.date).format('dddd, DD MMM YYYY')}
                                             </span>
+                                            {isKabid && (
+                                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                                    <User size={11} />
+                                                    <span>{rep.user?.name || rep.user?.username || 'Staf'}</span>
+                                                    {rep.user?.position && (
+                                                        <span className="text-[10px] font-semibold text-indigo-500">
+                                                            ({rep.user.position})
+                                                        </span>
+                                                    )}
+                                                </span>
+                                            )}
                                             {rep.verificationStatus && (
                                                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                                                     rep.verificationStatus === 'APPROVED' || rep.verificationStatus === 'VERIFIED'

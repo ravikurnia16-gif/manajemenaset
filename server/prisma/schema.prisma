@@ -2899,6 +2899,7 @@ model SaranaRoutineActivity {
   notes             String?                @db.Text
   photoUrl          String?                @db.VarChar(500)
   entryDate         String?                // YYYY-MM-DD (khusus catatan harian untuk akumulasi pekanan)
+  entryLogs         Json?                  // Riwayat pengisian progres rutin (termasuk yang masih ON_PROGRESS / BELUM)
   periodStart       String                 // YYYY-MM-DD
   periodEnd         String                 // YYYY-MM-DD
   createdById       Int?
@@ -3107,6 +3108,7 @@ model SpmbProcurement {
   orderDate     DateTime?
   targetDate    DateTime
   actualDate    DateTime?
+  progressPercent Int     @default(0) // 0 - 100%
   status        String    @default("PROSES") // PERENCANAAN | PROSES | SELESAI | DIBATALKAN
   picName       String?
   notes         String?   @db.Text

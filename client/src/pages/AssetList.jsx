@@ -397,11 +397,14 @@ const AssetList = ({ validationMode = false }) => {
     };
 
     const openValidationModal = (ids = [], status = 'VALIDATED') => {
+        const existingNote = ids.length === 1
+            ? (assets.find((a) => a.id === ids[0])?.validationNote || '')
+            : '';
         setValidationModal({
             isOpen: true,
             assetIds: ids,
             currentStatus: status,
-            note: ''
+            note: existingNote
         });
     };
 
@@ -1153,11 +1156,11 @@ const AssetList = ({ validationMode = false }) => {
                                 </div>
 
                                 <div>
-                                    <label className="block text-sm font-medium text-slate-700 mb-1">Catatan Validasi</label>
+                                    <label className="block text-sm font-medium text-slate-700 mb-1">Catatan Temuan Validator</label>
                                     <textarea
                                         className="w-full border border-slate-300 rounded-lg p-3 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
                                         rows={3}
-                                        placeholder="Tuliskan catatan check fisik atau alasan penolakan..."
+                                        placeholder="Tuliskan temuan lapangan, kondisi fisik, atau catatan revisi..."
                                         value={validationModal.note}
                                         onChange={(e) => setValidationModal(prev => ({ ...prev, note: e.target.value }))}
                                     ></textarea>
@@ -1398,6 +1401,14 @@ const AssetList = ({ validationMode = false }) => {
                                                         {asset.brand && <span className="flex items-center gap-0.5"><Tag size={10} className="text-slate-400"/> <span className="truncate max-w-[80px]" title={asset.brand}>{asset.brand}</span></span>}
                                                     </div>
                                                 )}
+                                                {asset.validationNote && (
+                                                    <div className="mt-1.5 text-[10px] text-amber-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md max-w-[260px]" title={asset.validationNote}>
+                                                        <span className="font-bold">Temuan: </span>{asset.validationNote}
+                                                        {(asset.validatedBy?.name || asset.validatedBy?.username) && (
+                                                            <span className="text-amber-700 font-semibold"> ({asset.validatedBy.name || asset.validatedBy.username})</span>
+                                                        )}
+                                                    </div>
+                                                )}
                                             </div>
                                         </td>
                                         <td className="px-6 py-4">
@@ -1515,6 +1526,14 @@ const AssetList = ({ validationMode = false }) => {
                                                 <div className="flex flex-wrap items-center gap-2 mt-1 text-[9px] font-medium text-slate-500">
                                                     {asset.vendorName && <span className="flex items-center gap-0.5"><Store size={10} className="text-slate-400"/> <span className="truncate max-w-[80px]">{asset.vendorName}</span></span>}
                                                     {asset.brand && <span className="flex items-center gap-0.5"><Tag size={10} className="text-slate-400"/> <span className="truncate max-w-[80px]">{asset.brand}</span></span>}
+                                                </div>
+                                            )}
+                                            {asset.validationNote && (
+                                                <div className="mt-1 text-[10px] text-amber-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                                                    <span className="font-bold">Temuan Validator: </span>{asset.validationNote}
+                                                    {(asset.validatedBy?.name || asset.validatedBy?.username) && (
+                                                        <span className="text-amber-700 font-semibold"> — {asset.validatedBy.name || asset.validatedBy.username}</span>
+                                                    )}
                                                 </div>
                                             )}
                                         </div>
