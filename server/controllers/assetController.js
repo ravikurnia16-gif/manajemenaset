@@ -1372,6 +1372,11 @@ exports.getRoomValidationOverview = async (req, res) => {
                 floor: r.floor || '-',
                 unitId: r.unitId,
                 unitName: r.unit?.name || '-',
+                unrecordedQty: r.unrecordedQty || 0,
+                missingAtLocationQty: r.missingAtLocationQty || 0,
+                validationNote: r.validationNote || '',
+                validationUpdatedAt: r.validationUpdatedAt || null,
+                validationUpdatedBy: r.validationUpdatedBy || '',
                 ...st,
                 progressPercent: st.total > 0 ? Math.round((st.validated / st.total) * 100) : 100
             };
@@ -1401,6 +1406,11 @@ exports.getRoomValidationOverview = async (req, res) => {
                     floor: r.floor || '-',
                     unitId: r.unitId,
                     unitName: r.unit?.name || '-',
+                    unrecordedQty: r.unrecordedQty || 0,
+                    missingAtLocationQty: r.missingAtLocationQty || 0,
+                    validationNote: r.validationNote || '',
+                    validationUpdatedAt: r.validationUpdatedAt || null,
+                    validationUpdatedBy: r.validationUpdatedBy || '',
                     isCrossUnit: true,
                     ...st,
                     progressPercent: st.total > 0 ? Math.round((st.validated / st.total) * 100) : 100
@@ -1772,5 +1782,54 @@ exports.reconcileGroupValidation = async (req, res) => {
     } catch (error) {
         console.error('Reconcile Group Validation Error:', error);
         res.status(500).json({ error: 'Gagal menyimpan rekonsiliasi grup: ' + error.message });
+    }
+};
+
+exports.saveRoomValidationFinding = async (req, res) => {
+    try {
+        const { roomId, unrecordedQty, missingAtLocationQty, validationNote } = req.body;
+        if (!roomId || roomId === 'NO_ROOM') {
+            return res.status(400).json({ error: 'Temuan hanya dapat dicatat untuk ruangan yang terdaftar.' });
+        }
+        const parsedRoomId = parseInt(roomId, 10);
+        if (isNaN(parsedRoomId)) {
+            return res.status(400).json({ error: 'roomId tidak valid.' });
+        }
+
+        const existingRoom = await prisma.room.findUnique({ where: { id: parsedRoomId } });
+        if (!existingRoom) {
+            return res.status(404).json({ error: 'Ruangan tidak ditemukan.' });
+        }
+
+        const { isGlobalAdmin, allowedUnitIds } = await resolveValidationUnitScope(req);
+        if (!isGlobalAdmin && (!existingRoom.unitId || !allowedUnitIds.includes(existingRoom.unitId))) {
+            return res.status(403).json({ error: 'Anda tidak memiliki akses ke ruangan pada unit ini.' });
+        }
+
+        const cleanUnrecorded = Math.max(0, parseInt(unrecordedQty, 10) || 0);
+        const cleanMissing = Math.max(0, parseInt(missingAtLocationQty, 10) || 0);
+        const cleanNote = validationNote !== undefined && validationNote !== null
+            ? String(validationNote).trim() || null
+            : null;
+        const validatorName = req.user?.name || req.user?.username || 'Validator';
+
+        const updated = await prisma.room.update({
+            where: { id: parsedRoomId },
+            data: {
+                unrecordedQty: cleanUnrecorded,
+                missingAtLocationQty: cleanMissing,
+                validationNote: cleanNote,
+                validationUpdatedAt: new Date(),
+                validationUpdatedBy: validatorName
+            }
+        });
+
+        res.json({
+            message: 'Catatan temuan ruangan berhasil disimpan.',
+            room: updated
+        });
+    } catch (error) {
+        console.error('Save Room Validation Finding Error:', error);
+        res.status(500).json({ error: 'Gagal menyimpan catatan temuan ruangan: ' + error.message });
     }
 };

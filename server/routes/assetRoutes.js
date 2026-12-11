@@ -4,7 +4,7 @@ const {
     batchImportAssets, deleteMultipleAssets, getFundingSources,
     validateAsset, validateMultipleAssets, getAssetPublic, getMediaAssets,
     getAssetSummary, getRoomValidationOverview, getAssetsGroupedByRoom,
-    quickUpdateAssetsInValidation, reconcileGroupValidation
+    quickUpdateAssetsInValidation, reconcileGroupValidation, saveRoomValidationFinding
 } = require('../controllers/assetController');
 const {
     requestMutation, approveMutation, rejectMutation,
@@ -28,6 +28,7 @@ router.get('/summary', verifyToken, getAssetSummary);
 router.get('/validation/room-overview', verifyToken, authorizeAssetValidation, getRoomValidationOverview);
 router.get('/validation/by-room', verifyToken, authorizeAssetValidation, getAssetsGroupedByRoom);
 router.patch('/validation/quick-update', verifyToken, authorizeAssetValidation, quickUpdateAssetsInValidation);
+router.patch('/validation/room-finding', verifyToken, authorizeAssetValidation, saveRoomValidationFinding);
 router.post('/validation/group-reconcile', verifyToken, authorizeAssetValidation, reconcileGroupValidation);
 router.post('/', verifyToken, handleUpload('image', 'assets'), createAsset);
 router.get('/', verifyToken, getAllAssets);

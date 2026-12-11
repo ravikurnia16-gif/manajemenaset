@@ -208,15 +208,20 @@ model Unit {
 }
 
 model Room {
-  id       Int     @id @default(autoincrement())
-  code     String
-  name     String
-  floor    String
-  building String
-  pic      String?
-  unitId   Int?
-  unit     Unit?   @relation(fields: [unitId], references: [id])
-  assets   Asset[]
+  id                   Int       @id @default(autoincrement())
+  code                 String
+  name                 String
+  floor                String
+  building             String
+  pic                  String?
+  unitId               Int?
+  unit                 Unit?     @relation(fields: [unitId], references: [id])
+  assets               Asset[]
+  unrecordedQty        Int       @default(0)
+  missingAtLocationQty Int       @default(0)
+  validationNote       String?   @db.Text
+  validationUpdatedAt  DateTime?
+  validationUpdatedBy  String?
 
   @@unique([unitId, code])
   @@unique([unitId, name])

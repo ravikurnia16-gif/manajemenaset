@@ -57,8 +57,12 @@ const RoomValidationView = ({
 
     // Reconcile / Revision modal for a group (handles physical qty mismatch!)
     const [reconcileModal, setReconcileModal] = useState(null);
-    // Validator finding note modal (for group / selected items / single item)
-    const [findingModal, setFindingModal] = useState(null);
+    // Room-level finding notes (unrecorded & missing at location counts)
+    const [roomFinding, setRoomFinding] = useState({
+        unrecordedQty: 0,
+        missingAtLocationQty: 0,
+        validationNote: ''
+    });
     // Bulk move modal inside expanded group
     const [bulkMoveTarget, setBulkMoveTarget] = useState({}); // { [groupKey]: roomId }
 
@@ -111,6 +115,11 @@ const RoomValidationView = ({
                 }
             });
             setRoomData(res.data || null);
+            setRoomFinding({
+                unrecordedQty: res.data?.room?.unrecordedQty ?? 0,
+                missingAtLocationQty: res.data?.room?.missingAtLocationQty ?? 0,
+                validationNote: res.data?.room?.validationNote || ''
+            });
             setSelectedByGroup({});
         } catch (err) {
             showToast(err.response?.data?.error || 'Gagal memuat aset ruangan.', 'error');
@@ -242,48 +251,21 @@ const RoomValidationView = ({
         });
     };
 
-    const openFindingModal = ({ ids, title, defaultStatus = 'KEEP', initialNote = '', key = 'finding' }) => {
-        if (!ids || ids.length === 0 || isReadOnlyUser) return;
-        setFindingModal({
-            ids,
-            title,
-            status: defaultStatus, // 'KEEP' | 'VALIDATED' | 'NEEDS_UPDATE' | 'REJECTED'
-            note: initialNote || '',
-            key
-        });
-    };
-
-    const handleFindingSubmit = async (e) => {
+    const handleSaveRoomFinding = async (e) => {
         e.preventDefault();
-        if (!findingModal || isReadOnlyUser) return;
-        const { ids, status, note, key } = findingModal;
-        const cleanNote = String(note || '').trim();
-        setBusyKey(key);
+        if (!selectedRoom || selectedRoom === 'NO_ROOM' || isReadOnlyUser) return;
+        setBusyKey('room-finding');
         try {
-            if (status === 'KEEP') {
-                await api.patch('/assets/validation/quick-update', {
-                    ids,
-                    validationNote: cleanNote
-                });
-                showToast(`Catatan temuan untuk ${ids.length} aset berhasil disimpan.`, 'success');
-                await refreshBoth();
-            } else {
-                await api.post('/assets/validate/bulk', {
-                    ids,
-                    status,
-                    note: cleanNote
-                });
-                const label = status === 'VALIDATED'
-                    ? `${ids.length} aset ditandai VALID dengan catatan temuan.`
-                    : status === 'REJECTED'
-                        ? `${ids.length} aset ditandai DITOLAK.`
-                        : `${ids.length} aset ditandai PERLU REVISI.`;
-                showToast(label, 'success');
-                await refreshBoth();
-            }
-            setFindingModal(null);
+            await api.patch('/assets/validation/room-finding', {
+                roomId: selectedRoom,
+                unrecordedQty: Math.max(0, parseInt(roomFinding.unrecordedQty, 10) || 0),
+                missingAtLocationQty: Math.max(0, parseInt(roomFinding.missingAtLocationQty, 10) || 0),
+                validationNote: roomFinding.validationNote
+            });
+            showToast('Catatan temuan ruangan berhasil disimpan.', 'success');
+            await refreshBoth();
         } catch (err) {
-            showToast(err.response?.data?.error || 'Gagal menyimpan catatan temuan.', 'error');
+            showToast(err.response?.data?.error || 'Gagal menyimpan catatan temuan ruangan.', 'error');
         } finally {
             setBusyKey('');
         }
@@ -533,6 +515,20 @@ const RoomValidationView = ({
                                                     />
                                                 </div>
                                             )}
+                                            {((r.unrecordedQty || 0) > 0 || (r.missingAtLocationQty || 0) > 0 || r.validationNote) && (
+                                                <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                                                    {(r.unrecordedQty || 0) > 0 && (
+                                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                                                            +{r.unrecordedQty} blm terdata
+                                                        </span>
+                                                    )}
+                                                    {(r.missingAtLocationQty || 0) > 0 && (
+                                                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-bold">
+                                                            -{r.missingAtLocationQty} tdk di lokasi
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
                                         <div className="shrink-0 text-right">
                                             {r.total === 0 ? (
@@ -640,6 +636,85 @@ const RoomValidationView = ({
                                         )}
                                     </div>
                                 </div>
+
+                                {/* Catatan Temuan Validator Per Ruangan */}
+                                {selectedRoom && selectedRoom !== 'NO_ROOM' && (
+                                    <form
+                                        onSubmit={handleSaveRoomFinding}
+                                        className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 sm:p-4 space-y-3"
+                                    >
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900">
+                                                <MessageSquareText size={15} className="text-amber-600" />
+                                                <span>Temuan Ruangan (Validator)</span>
+                                            </div>
+                                            {roomData?.room?.validationUpdatedBy && (
+                                                <span className="text-[11px] text-amber-700 font-semibold">
+                                                    Terakhir diisi: {roomData.room.validationUpdatedBy}
+                                                    {roomData.room.validationUpdatedAt
+                                                        ? ` (${new Date(roomData.room.validationUpdatedAt).toLocaleDateString('id-ID')})`
+                                                        : ''}
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                                            <div className="lg:col-span-3">
+                                                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                                    Barang belum terdata (Jumlah)
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    min="0"
+                                                    disabled={isReadOnlyUser}
+                                                    value={roomFinding.unrecordedQty}
+                                                    onChange={(e) => setRoomFinding((p) => ({ ...p, unrecordedQty: e.target.value }))}
+                                                    className="w-full px-3 py-2 text-sm font-bold bg-white border border-amber-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:bg-slate-50"
+                                                />
+                                            </div>
+
+                                            <div className="lg:col-span-4">
+                                                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                                    Barang terdata tapi tidak berada di lokasi (Jumlah)
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    min="0"
+                                                    disabled={isReadOnlyUser}
+                                                    value={roomFinding.missingAtLocationQty}
+                                                    onChange={(e) => setRoomFinding((p) => ({ ...p, missingAtLocationQty: e.target.value }))}
+                                                    className="w-full px-3 py-2 text-sm font-bold bg-white border border-amber-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:bg-slate-50"
+                                                />
+                                            </div>
+
+                                            <div className="sm:col-span-2 lg:col-span-3">
+                                                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                                    Catatan Ruangan (Opsional)
+                                                </label>
+                                                <input
+                                                    type="text"
+                                                    disabled={isReadOnlyUser}
+                                                    value={roomFinding.validationNote}
+                                                    onChange={(e) => setRoomFinding((p) => ({ ...p, validationNote: e.target.value }))}
+                                                    placeholder="Keterangan temuan di ruangan..."
+                                                    className="w-full px-3 py-2 text-xs bg-white border border-amber-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400 disabled:bg-slate-50"
+                                                />
+                                            </div>
+
+                                            {!isReadOnlyUser && (
+                                                <div className="sm:col-span-2 lg:col-span-2">
+                                                    <button
+                                                        type="submit"
+                                                        disabled={busyKey === 'room-finding'}
+                                                        className="w-full px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm disabled:opacity-50"
+                                                    >
+                                                        {busyKey === 'room-finding' ? 'Menyimpan...' : 'Simpan Temuan'}
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </form>
+                                )}
 
                                 {/* Room Progress + Group Filter Bar */}
                                 <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -830,26 +905,6 @@ const RoomValidationView = ({
                                                             </button>
                                                         )}
 
-                                                        {!isReadOnlyUser && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => {
-                                                                    const firstNote = group.items.find((it) => it.validationNote)?.validationNote || '';
-                                                                    openFindingModal({
-                                                                        ids: group.assetIds,
-                                                                        title: `Grup: ${group.name} (${group.totalQty} unit)`,
-                                                                        defaultStatus: 'KEEP',
-                                                                        initialNote: firstNote,
-                                                                        key: `note-grp-${group.groupKey}`
-                                                                    });
-                                                                }}
-                                                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"
-                                                                title="Tambah / ubah catatan temuan validator untuk grup ini"
-                                                            >
-                                                                <MessageSquareText size={14} /> Catatan
-                                                            </button>
-                                                        )}
-
                                                         {!isReadOnlyUser && isAllValid && (
                                                             <button
                                                                 type="button"
@@ -902,18 +957,15 @@ const RoomValidationView = ({
                                                                     </button>
                                                                     <button
                                                                         type="button"
-                                                                        onClick={() =>
-                                                                            openFindingModal({
-                                                                                ids: selectedInGroup,
-                                                                                title: `${selectedInGroup.length} aset terpilih (${group.name})`,
-                                                                                defaultStatus: 'NEEDS_UPDATE',
-                                                                                initialNote: '',
-                                                                                key: `sel-${group.groupKey}`
-                                                                            })
-                                                                        }
+                                                                        onClick={() => {
+                                                                            const note = window.prompt('Catatan revisi untuk item terpilih:', 'Perlu pengecekan / revisi data');
+                                                                            if (note !== null) {
+                                                                                handleValidateIds(selectedInGroup, 'NEEDS_UPDATE', note, `sel-${group.groupKey}`);
+                                                                            }
+                                                                        }}
                                                                         className="px-2.5 py-1 rounded-lg bg-orange-600 text-white font-bold hover:bg-orange-700"
                                                                     >
-                                                                        ! Revisi / Catatan ({selectedInGroup.length})
+                                                                        ! Revisi ({selectedInGroup.length})
                                                                     </button>
                                                                     <select
                                                                         defaultValue=""
@@ -1149,31 +1201,12 @@ const RoomValidationView = ({
                                                                                             )}
                                                                                             <button
                                                                                                 type="button"
-                                                                                                onClick={() =>
-                                                                                                    openFindingModal({
-                                                                                                        ids: [item.id],
-                                                                                                        title: `${item.code} — ${item.name || group.name}`,
-                                                                                                        defaultStatus: 'KEEP',
-                                                                                                        initialNote: item.validationNote || '',
-                                                                                                        key: `note-${item.id}`
-                                                                                                    })
-                                                                                                }
-                                                                                                className="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold border border-amber-200 inline-flex items-center gap-1"
-                                                                                                title="Tambah / Edit Catatan Temuan Validator"
-                                                                                            >
-                                                                                                <MessageSquareText size={11} /> Catatan
-                                                                                            </button>
-                                                                                            <button
-                                                                                                type="button"
-                                                                                                onClick={() =>
-                                                                                                    openFindingModal({
-                                                                                                        ids: [item.id],
-                                                                                                        title: `${item.code} — ${item.name || group.name}`,
-                                                                                                        defaultStatus: 'NEEDS_UPDATE',
-                                                                                                        initialNote: item.validationNote || '',
-                                                                                                        key: `item-${item.id}`
-                                                                                                    })
-                                                                                                }
+                                                                                                onClick={() => {
+                                                                                                    const note = window.prompt(`Catatan revisi untuk ${item.code}:`, item.validationNote || '');
+                                                                                                    if (note !== null) {
+                                                                                                        handleValidateIds([item.id], 'NEEDS_UPDATE', note || 'Perlu revisi data', `item-${item.id}`);
+                                                                                                    }
+                                                                                                }}
                                                                                                 className="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold border border-orange-200"
                                                                                                 title="Tandai Perlu Revisi"
                                                                                             >
@@ -1310,94 +1343,6 @@ const RoomValidationView = ({
                                 className="px-4 py-2 text-xs font-bold bg-orange-600 hover:bg-orange-700 text-white rounded-xl shadow-sm disabled:opacity-50"
                             >
                                 Simpan Status Revisi
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            )}
-
-            {/* Modal Catatan Temuan Validator */}
-            {findingModal && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-                    <form
-                        onSubmit={handleFindingSubmit}
-                        className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-150"
-                    >
-                        <div className="px-5 py-4 bg-amber-600 text-white flex items-center justify-between">
-                            <div>
-                                <div className="text-[11px] font-bold uppercase text-amber-100">Catatan Temuan Validator</div>
-                                <h3 className="text-sm sm:text-base font-extrabold line-clamp-1">{findingModal.title}</h3>
-                            </div>
-                            <button type="button" onClick={() => setFindingModal(null)} className="p-1.5 hover:bg-white/15 rounded-lg">
-                                <X size={18} />
-                            </button>
-                        </div>
-
-                        <div className="p-5 space-y-4">
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 mb-1.5">Tindakan Status Validasi</label>
-                                <div className="grid grid-cols-2 gap-2 text-xs">
-                                    {[
-                                        { value: 'KEEP', label: 'Simpan Catatan Saja', cls: 'border-slate-300 bg-slate-50 text-slate-800' },
-                                        { value: 'VALIDATED', label: 'Tandai Valid + Catatan', cls: 'border-emerald-300 bg-emerald-50 text-emerald-800' },
-                                        { value: 'NEEDS_UPDATE', label: 'Perlu Revisi', cls: 'border-orange-300 bg-orange-50 text-orange-800' },
-                                        { value: 'REJECTED', label: 'Ditolak', cls: 'border-red-300 bg-red-50 text-red-800' }
-                                    ].map((opt) => (
-                                        <button
-                                            key={opt.value}
-                                            type="button"
-                                            onClick={() => setFindingModal((p) => ({ ...p, status: opt.value }))}
-                                            className={`px-3 py-2 rounded-xl border font-bold text-left transition-all ${
-                                                findingModal.status === opt.value
-                                                    ? `${opt.cls} ring-2 ring-amber-500 ring-offset-1`
-                                                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                                            }`}
-                                        >
-                                            {opt.label}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-700 mb-1.5">Template Cepat Temuan</label>
-                                <div className="flex flex-wrap gap-1.5 mb-2">
-                                    {QUICK_NOTE_PRESETS.map((preset) => (
-                                        <button
-                                            key={preset}
-                                            type="button"
-                                            onClick={() => setFindingModal((p) => ({ ...p, note: preset }))}
-                                            className="px-2 py-1 text-[11px] rounded-lg bg-slate-100 hover:bg-amber-100 hover:text-amber-900 text-slate-600 font-medium transition-colors"
-                                        >
-                                            {preset}
-                                        </button>
-                                    ))}
-                                </div>
-                                <label className="block text-xs font-bold text-slate-700 mb-1">Catatan Temuan dari Validator</label>
-                                <textarea
-                                    rows={3}
-                                    value={findingModal.note}
-                                    onChange={(e) => setFindingModal((p) => ({ ...p, note: e.target.value }))}
-                                    placeholder="Tuliskan temuan lapangan, kondisi barang, kekurangan kelengkapan, dll..."
-                                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400"
-                                />
-                            </div>
-                        </div>
-
-                        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setFindingModal(null)}
-                                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200 rounded-xl"
-                            >
-                                Batal
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={Boolean(busyKey)}
-                                className="px-4 py-2 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-xl shadow-sm disabled:opacity-50"
-                            >
-                                {busyKey ? 'Menyimpan...' : 'Simpan Temuan'}
                             </button>
                         </div>
                     </form>

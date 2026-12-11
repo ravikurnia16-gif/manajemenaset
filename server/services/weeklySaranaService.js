@@ -110,13 +110,7 @@ function isKabidSarana(user) {
 function isSarprasTeam(user) {
     if (!user) return false;
     if (isKabidSarana(user)) return true;
-    const role = user.role || '';
-    const pos = (user.position || '').toLowerCase();
-    return (
-        ['ADMIN_ASET', 'BIDANG_IT'].includes(role) ||
-        pos.includes('admin aset') ||
-        SARPRAS_KEYWORDS.some((kw) => pos.includes(kw))
-    );
+    return user.role === 'ADMIN_ASET';
 }
 
 /**
@@ -1464,16 +1458,9 @@ async function hasUserSubmittedWeeklyUpdate(userId, periodStart, periodEnd) {
 async function getMyWeeklyStatus(user) {
     const { periodStart, periodEnd, nowWib } = getWeekRangeWIB();
     const isKabid = isKabidSarana(user);
-    const isTeam = isSarprasTeam(user);
+    const isAdminAsetRole = user?.role === 'ADMIN_ASET';
 
-    const [assignedStepsCount, assignedSubStepsCount] = user?.id
-        ? await Promise.all([
-            prisma.saranaProjectStep.count({ where: { picUserId: user.id } }),
-            prisma.saranaProjectSubStep.count({ where: { picUserId: user.id } })
-        ])
-        : [0, 0];
-
-    const shouldReportWeekly = !isKabid && (isTeam || assignedStepsCount > 0 || assignedSubStepsCount > 0);
+    const shouldReportWeekly = !isKabid && isAdminAsetRole;
     const hasSubmitted = user?.id
         ? await hasUserSubmittedWeeklyUpdate(user.id, periodStart, periodEnd)
         : true;
@@ -1904,9 +1891,10 @@ async function saveWeeklyReport(data, user) {
 
 async function getTargetSarprasStaffUsers() {
     const users = await prisma.user.findMany({
+        where: { role: 'ADMIN_ASET' },
         select: { id: true, name: true, username: true, role: true, position: true, phone: true }
     });
-    return users.filter((u) => !isKabidSarana(u) && isSarprasTeam(u));
+    return users;
 }
 
 async function sendWeeklySaranaReminders() {
@@ -1944,10 +1932,12 @@ async function notifyKabidWeeklyRecap() {
         select: { id: true, name: true, username: true, role: true, position: true, phone: true }
     });
 
-    const kabidUsers = allUsers.filter((u) => isKabidSarana(u) && u.phone);
+    const kabidUsers = allUsers.filter(
+        (u) => (u.position || '').toLowerCase().includes('kepala bidang sarana') && u.phone
+    );
     if (kabidUsers.length === 0) return null;
 
-    const staffUsers = allUsers.filter((u) => !isKabidSarana(u) && isSarprasTeam(u));
+    const staffUsers = allUsers.filter((u) => u.role === 'ADMIN_ASET');
     const submittedNames = [];
     const missingNames = [];
 
