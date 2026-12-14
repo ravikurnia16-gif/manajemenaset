@@ -2758,6 +2758,7 @@ model AmbulanceTrip {
   normalizedPlate     String    // Plat nomor ternormalisasi untuk pencocokan lokal
   vehicleId           Int?      // Relasi ke tabel Vehicle lokal (jika cocok plat)
   vehicle             Vehicle?  @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  driverName          String?   // Nama sopir saat ini dari API DEIPED (driver_name)
 
   serviceType         String    // antar_pasien | rujukan | pulang_rawat | jenazah | lainnya
   startedAt           DateTime

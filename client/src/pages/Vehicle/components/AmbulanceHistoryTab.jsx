@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
     Activity, RefreshCw, Download, Search, Calendar, MapPin,
-    Gauge, Clock, CheckCircle2, AlertCircle, Loader2, ChevronLeft, ChevronRight, Navigation
+    Gauge, Clock, CheckCircle2, AlertCircle, Loader2, ChevronLeft, ChevronRight, Navigation, User
 } from 'lucide-react';
 import api from '../../../lib/axios';
 
@@ -150,7 +150,7 @@ const AmbulanceHistoryTab = ({ showToast }) => {
                         Riwayat Perjalanan Ambulance (DEIPED)
                     </h2>
                     <p className="text-xs text-slate-500 mt-1">
-                        Menampilkan daftar perjalanan ambulance yang telah <b>diverifikasi</b> dari API DEIPED (tanpa data pribadi pasien, driver, atau biaya).
+                        Menampilkan daftar perjalanan ambulance yang telah <b>diverifikasi</b> dari API DEIPED (tanpa data pribadi pasien atau biaya).
                     </p>
                     {syncState?.lastSyncedAt && (
                         <p className="text-[11px] text-emerald-700 font-semibold mt-1.5 flex items-center gap-1.5">
@@ -239,7 +239,7 @@ const AmbulanceHistoryTab = ({ showToast }) => {
                     <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                         type="text"
-                        placeholder="Cari tujuan, area, plat..."
+                        placeholder="Cari driver, tujuan, area, plat..."
                         value={search}
                         onChange={(e) => handleFilterChange(setSearch)(e.target.value)}
                         className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-blue-500"
@@ -332,6 +332,10 @@ const AmbulanceHistoryTab = ({ showToast }) => {
                                     </div>
 
                                     <div className="text-xs text-slate-600 space-y-1 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                                        <div className="flex items-center gap-1.5 font-semibold text-slate-700">
+                                            <User size={13} className="text-indigo-500 shrink-0" />
+                                            <span>Driver: {t.driverName || '-'}</span>
+                                        </div>
                                         <div className="flex items-start gap-1.5">
                                             <Clock size={13} className="text-blue-500 shrink-0 mt-0.5" />
                                             <span>{formatDateTime(t.startedAt)} → {formatDateTime(t.finishedAt)}</span>
@@ -368,6 +372,7 @@ const AmbulanceHistoryTab = ({ showToast }) => {
                             <thead className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider border-b border-slate-200">
                                 <tr>
                                     <th className="px-4 py-3">Ambulance</th>
+                                    <th className="px-4 py-3">Driver</th>
                                     <th className="px-4 py-3">Layanan</th>
                                     <th className="px-4 py-3">Waktu Berangkat / Kembali</th>
                                     <th className="px-4 py-3">Rute (Jemput → Tujuan)</th>
@@ -383,6 +388,9 @@ const AmbulanceHistoryTab = ({ showToast }) => {
                                             <td className="px-4 py-3">
                                                 <div className="font-bold text-slate-800">{t.vehicle?.name || t.externalVehicleName || 'Ambulance'}</div>
                                                 <div className="text-[10px] font-mono text-slate-500">{t.vehicle?.plateNumber || t.plateNumber}</div>
+                                            </td>
+                                            <td className="px-4 py-3">
+                                                <span className="font-semibold text-slate-700">{t.driverName || '-'}</span>
                                             </td>
                                             <td className="px-4 py-3">
                                                 <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold border whitespace-nowrap ${st.badge}`}>

@@ -543,6 +543,7 @@ async function syncAmbulanceTrips({
                     plateNumber: extVeh.plate_number || '-',
                     normalizedPlate: normPlate || '-',
                     vehicleId: matchedLocal ? matchedLocal.id : null,
+                    driverName: trip.driver_name ? String(trip.driver_name).trim() : null,
                     serviceType: trip.service_type || 'lainnya',
                     startedAt,
                     finishedAt,
@@ -642,6 +643,7 @@ function buildAmbulanceTripWhere({ vehicleId, normalizedPlate, serviceType, star
         where.OR = [
             { externalVehicleName: { contains: q } },
             { plateNumber: { contains: q } },
+            { driverName: { contains: q } },
             { pickupArea: { contains: q } },
             { destinationLabel: { contains: q } },
             { destinationArea: { contains: q } }
@@ -778,6 +780,7 @@ async function exportAmbulanceTripsExcel({
         { header: 'No', key: 'no', width: 6 },
         { header: 'Ambulance', key: 'vehicleName', width: 24 },
         { header: 'Plat Nomor', key: 'plateNumber', width: 15 },
+        { header: 'Driver / Sopir', key: 'driverName', width: 22 },
         { header: 'Jenis Layanan', key: 'serviceType', width: 16 },
         { header: 'Waktu Berangkat', key: 'startedAt', width: 20 },
         { header: 'Waktu Kembali', key: 'finishedAt', width: 20 },
@@ -810,6 +813,7 @@ async function exportAmbulanceTripsExcel({
             no: idx + 1,
             vehicleName: t.vehicle?.name || t.externalVehicleName || 'Ambulance',
             plateNumber: t.vehicle?.plateNumber || t.plateNumber,
+            driverName: t.driverName || '-',
             serviceType: SERVICE_TYPE_LABELS[t.serviceType] || t.serviceType,
             startedAt: fmtDateTime(t.startedAt),
             finishedAt: fmtDateTime(t.finishedAt),
