@@ -894,31 +894,134 @@ exports.pruneOldGroupChatMessages = async (retentionDays = 90) => {
     }
 };
 
+// Helpers for bounded & race-free Puppeteer / WA Web operations
+const getDomWidMap = () => global.__waDomWidMap || (global.__waDomWidMap = new Map());
+
+const withTimeout = (promise, ms, label = 'operation') => {
+    let timer;
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms)`)), ms);
+        })
+    ]).finally(() => clearTimeout(timer));
+};
+
+let domOpQueue = Promise.resolve();
+const runDomSerialized = (fn) => {
+    const next = domOpQueue.then(fn, fn);
+    domOpQueue = next.catch(() => {});
+    return next;
+};
+
+async function clickPaneSideChat(pupPage, candidateNames) {
+    const targets = (Array.isArray(candidateNames) ? candidateNames : [candidateNames])
+        .map((s) => String(s || '').trim())
+        .filter(Boolean);
+    if (targets.length === 0 || !pupPage) return { clicked: false, matchedTitle: '', alreadyOpen: false };
+
+    const evalRes = await withTimeout(pupPage.evaluate((names) => {
+        const cleanDigits = (v) => String(v || '').replace(/\D/g, '');
+        const lowerNames = names.map((n) => n.toLowerCase());
+        const targetDigits = names
+            .map((n) => cleanDigits(n))
+            .filter((d) => d.length >= 8)
+            .map((d) => d.slice(-9));
+
+        const headerText = String(
+            document.querySelector('#main header span[title]')?.getAttribute('title') ||
+            document.querySelector('#main header')?.innerText ||
+            ''
+        ).toLowerCase();
+
+        const isMatch = (title, exactOnly) => {
+            const tl = title.toLowerCase().trim();
+            if (!tl) return false;
+            if (lowerNames.includes(tl)) return true;
+            if (!exactOnly && lowerNames.some((n) => tl.includes(n) || (n.length >= 4 && n.includes(tl)))) {
+                return true;
+            }
+            const td = cleanDigits(title);
+            if (td.length >= 8 && targetDigits.some((d) => td.endsWith(d))) return true;
+            return false;
+        };
+
+        const alreadyOpen = Boolean(headerText && isMatch(headerText.split('\n')[0], false));
+
+        document.querySelectorAll('[data-wa-chat-target]').forEach((n) => n.removeAttribute('data-wa-chat-target'));
+        const items = Array.from(document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"], #pane-side [role="row"]'));
+
+        let matchedEl = null;
+        let matchedTitle = '';
+        for (const exactOnly of [true, false]) {
+            for (const el of items) {
+                const titleEl = el.querySelector('span[title]') || el.querySelector('[dir="auto"]');
+                const title = String(titleEl?.getAttribute?.('title') || titleEl?.textContent || '').trim();
+                if (title && isMatch(title, exactOnly)) {
+                    matchedEl = el;
+                    matchedTitle = title;
+                    break;
+                }
+            }
+            if (matchedEl) break;
+        }
+
+        if (!matchedEl) {
+            return { clicked: false, matchedTitle: '', alreadyOpen };
+        }
+
+        matchedEl.scrollIntoView({ block: 'center' });
+        const clickTarget = matchedEl.querySelector('[role="gridcell"], [tabindex], span[title]') || matchedEl;
+        clickTarget.setAttribute('data-wa-chat-target', '1');
+        if (!alreadyOpen) {
+            matchedEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+            matchedEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+            matchedEl.click();
+            if (clickTarget !== matchedEl) clickTarget.click();
+        }
+        return { clicked: true, matchedTitle, alreadyOpen };
+    }, targets), 2000, 'DOM click target');
+
+    if (evalRes.clicked && !evalRes.alreadyOpen) {
+        try {
+            await withTimeout(pupPage.click('[data-wa-chat-target="1"]'), 800, 'pupPage click');
+        } catch {}
+    }
+
+    return evalRes;
+}
+
 exports.listRecentChats = async (limit = 30) => {
     if (connectionStatus !== 'CONNECTED' || !waClient) {
         return { connected: false, status: connectionStatus, chats: [] };
     }
     const maxItems = Math.min(50, Math.max(1, parseInt(limit, 10) || 30));
+    const domWidMap = getDomWidMap();
     let chatList = [];
 
-    // 1. Coba waClient.getChats()
+    // 1. Coba waClient.getChats() dengan timeout ketat agar tidak menggantung
     try {
-        const allChats = await waClient.getChats();
+        const allChats = await withTimeout(waClient.getChats(), 4500, 'getChats');
         if (Array.isArray(allChats) && allChats.length > 0) {
             chatList = allChats
                 .slice()
                 .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
                 .slice(0, maxItems)
-                .map((c) => ({
-                    id: c.id?._serialized || '',
-                    name: c.name || c.id?.user || 'Chat',
-                    isGroup: Boolean(c.isGroup),
-                    unreadCount: c.unreadCount || 0,
-                    timestamp: c.timestamp || 0,
-                    lastMessage: c.lastMessage?.body
-                        ? String(c.lastMessage.body).slice(0, 120)
-                        : (c.lastMessage?.hasMedia ? '[Media]' : '')
-                }));
+                .map((c) => {
+                    const cid = c.id?._serialized || '';
+                    const name = c.name || c.id?.user || 'Chat';
+                    if (cid && name) domWidMap.set(String(name).toLowerCase().trim(), cid);
+                    return {
+                        id: cid,
+                        name,
+                        isGroup: Boolean(c.isGroup),
+                        unreadCount: c.unreadCount || 0,
+                        timestamp: c.timestamp || 0,
+                        lastMessage: c.lastMessage?.body
+                            ? String(c.lastMessage.body).slice(0, 120)
+                            : (c.lastMessage?.hasMedia ? '[Media]' : '')
+                    };
+                });
         }
     } catch (err) {
         console.warn('[WA Web] getChats() failed, trying Store.Chat fallback:', err.message || err);
@@ -927,7 +1030,7 @@ exports.listRecentChats = async (limit = 30) => {
     // 2. Fallback langsung ke Store.Chat di pupPage (per-item try/catch agar Meta AI / newsletter tidak menggagalkan semua)
     if (chatList.length === 0 && waClient.pupPage) {
         try {
-            const storeChats = await waClient.pupPage.evaluate((lim) => {
+            const storeChats = await withTimeout(waClient.pupPage.evaluate((lim) => {
                 let models = [];
                 if (window.Store?.Chat?.getModelsArray) {
                     models = window.Store.Chat.getModelsArray();
@@ -955,9 +1058,12 @@ exports.listRecentChats = async (limit = 30) => {
                     } catch {}
                 }
                 return out.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, lim);
-            }, maxItems);
+            }, maxItems), 3000, 'Store.Chat list');
             if (Array.isArray(storeChats) && storeChats.length > 0) {
                 chatList = storeChats;
+                for (const c of chatList) {
+                    if (c.id && c.name) domWidMap.set(String(c.name).toLowerCase().trim(), c.id);
+                }
             }
         } catch (storeErr) {
             console.warn('[WA Web] Store.Chat fallback failed:', storeErr.message || storeErr);
@@ -967,7 +1073,7 @@ exports.listRecentChats = async (limit = 30) => {
     // 2b. Fallback DOM #pane-side jika Store.Chat tidak terekspose
     if (chatList.length === 0 && waClient.pupPage) {
         try {
-            const domChats = await waClient.pupPage.evaluate((lim) => {
+            const domChats = await withTimeout(waClient.pupPage.evaluate((lim) => {
                 const items = Array.from(document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]'));
                 const out = [];
                 for (const el of items.slice(0, lim)) {
@@ -977,10 +1083,11 @@ exports.listRecentChats = async (limit = 30) => {
                         if (!name) continue;
                         const spans = Array.from(el.querySelectorAll('span[title]'));
                         const lastMsg = spans.length > 1 ? (spans[spans.length - 1].getAttribute('title') || '') : '';
+                        const isGroup = Boolean(el.querySelector('[data-icon*="group"], [data-testid*="group"]'));
                         out.push({
                             id: `dom:${name}`,
                             name,
-                            isGroup: false,
+                            isGroup,
                             unreadCount: 0,
                             timestamp: Math.floor(Date.now() / 1000) - out.length,
                             lastMessage: lastMsg.slice(0, 120)
@@ -988,17 +1095,17 @@ exports.listRecentChats = async (limit = 30) => {
                     } catch {}
                 }
                 return out;
-            }, maxItems);
+            }, maxItems), 2500, 'DOM list');
             if (Array.isArray(domChats) && domChats.length > 0) {
                 chatList = domChats;
             }
         } catch {}
     }
 
-    // 3. Fallback ke getContacts() jika Store.Chat juga kosong
+    // 3. Fallback ke getContacts() jika DOM & Store.Chat kosong
     if (chatList.length === 0) {
         try {
-            const contacts = await waClient.getContacts();
+            const contacts = await withTimeout(waClient.getContacts(), 4500, 'getContacts list');
             chatList = (contacts || [])
                 .filter((c) => c && c.id?._serialized && c.id._serialized !== 'status@broadcast' && (c.isGroup || c.isMyContact || c.id.server === 'g.us'))
                 .slice(0, maxItems)
@@ -1023,6 +1130,7 @@ exports.listRecentChats = async (limit = 30) => {
     const cacheMap = global.__waRecentChatCache;
     if (cacheMap) {
         for (const [cid, c] of cacheMap.entries()) {
+            if (cid && c.name) domWidMap.set(String(c.name).toLowerCase().trim(), cid);
             const prev = mergedMap.get(cid);
             if (!prev || (c.timestamp || 0) >= (prev.timestamp || 0)) {
                 mergedMap.set(cid, {
@@ -1042,6 +1150,7 @@ exports.listRecentChats = async (limit = 30) => {
                 select: { groupId: true, groupName: true, message: true, createdAt: true }
             });
             for (const g of dbGroups) {
+                if (g.groupId && g.groupName) domWidMap.set(String(g.groupName).toLowerCase().trim(), g.groupId);
                 if (g.groupId && !mergedMap.has(g.groupId)) {
                     mergedMap.set(g.groupId, {
                         id: g.groupId,
@@ -1074,7 +1183,15 @@ async function resolveRealChatId(rawChatId) {
     const chatName = idStr.slice(4).trim();
     if (!chatName) return idStr;
 
-    // 1. Jika nama berupa nomor telepon (mis. "+62 813-7420-0666")
+    const lower = chatName.toLowerCase();
+    const domWidMap = getDomWidMap();
+
+    // 1. Cek cache pemetaan nama -> WID terlebih dahulu (<1ms)
+    if (domWidMap.has(lower)) {
+        return domWidMap.get(lower);
+    }
+
+    // 2. Jika nama berupa nomor telepon (mis. "+62 813-7420-0666")
     const digitsOnly = chatName.replace(/\D/g, '');
     if (digitsOnly.length >= 9 && /^[+\d\s-]+$/.test(chatName)) {
         const normalized = digitsOnly.startsWith('0')
@@ -1082,36 +1199,58 @@ async function resolveRealChatId(rawChatId) {
             : digitsOnly.startsWith('8')
                 ? `62${digitsOnly}`
                 : digitsOnly;
-        return `${normalized}@c.us`;
+        const wid = `${normalized}@c.us`;
+        domWidMap.set(lower, wid);
+        return wid;
     }
 
-    // 2. Cari lewat waClient.getContacts()
-    try {
-        const contacts = await waClient.getContacts();
-        const lower = chatName.toLowerCase();
-        const found = (contacts || []).find((c) => {
-            if (!c?.id?._serialized) return false;
-            const candidates = [c.name, c.pushname, c.shortName].filter(Boolean).map((s) => String(s).toLowerCase().trim());
-            return candidates.includes(lower);
-        });
-        if (found) return found.id._serialized;
-    } catch {}
+    // 3. Cek cache pesan terbaru di RAM (<1ms)
+    const cacheMap = global.__waRecentChatCache;
+    if (cacheMap) {
+        for (const [cid, c] of cacheMap.entries()) {
+            if (String(c?.name || '').toLowerCase().trim() === lower) {
+                domWidMap.set(lower, cid);
+                return cid;
+            }
+        }
+    }
 
-    // 3. Cari lewat Store.Chat jika tersedia
+    // 4. Cari cepat lewat Store.Chat di browser (~15ms, tanpa memanggil getContacts() yang berat)
     if (waClient.pupPage) {
         try {
-            const widFromStore = await waClient.pupPage.evaluate((targetName) => {
-                const arr = window.Store?.Chat?.getModelsArray ? window.Store.Chat.getModelsArray() : [];
-                const lower = targetName.toLowerCase();
+            const widFromStore = await withTimeout(waClient.pupPage.evaluate((targetName) => {
+                let arr = [];
+                if (window.Store?.Chat?.getModelsArray) {
+                    arr = window.Store.Chat.getModelsArray();
+                } else if (window.Store?.Chat?._models) {
+                    const raw = window.Store.Chat._models;
+                    arr = Array.isArray(raw) ? raw : (typeof raw.values === 'function' ? Array.from(raw.values()) : Object.values(raw));
+                }
+                const targetLower = targetName.toLowerCase();
                 const hit = arr.find((c) => {
                     const n = String(c?.formattedTitle || c?.name || c?.contact?.name || c?.contact?.pushname || '').toLowerCase().trim();
-                    return n === lower;
+                    return n === targetLower;
                 });
                 return hit?.id?._serialized || null;
-            }, chatName);
-            if (widFromStore) return widFromStore;
+            }, chatName), 1800, 'Store.Chat resolve');
+            if (widFromStore) {
+                domWidMap.set(lower, widFromStore);
+                return widFromStore;
+            }
         } catch {}
     }
+
+    // 5. Cek riwayat grup di database (~2ms)
+    try {
+        const dbGroup = await withTimeout(prisma.groupChatMessage.findFirst({
+            where: { groupName: chatName },
+            select: { groupId: true }
+        }), 1000, 'DB group resolve');
+        if (dbGroup?.groupId) {
+            domWidMap.set(lower, dbGroup.groupId);
+            return dbGroup.groupId;
+        }
+    } catch {}
 
     return idStr;
 }
@@ -1122,118 +1261,214 @@ exports.getChatMessages = async (chatId, limit = 30) => {
     }
     const maxMsgs = Math.min(60, Math.max(1, parseInt(limit, 10) || 30));
     const resolvedId = await resolveRealChatId(chatId);
+    const domWidMap = getDomWidMap();
+    let hasStore = true;
 
-    if (!resolvedId.startsWith('dom:')) {
+    // 1. Jika sudah ada WID, baca cepat langsung dari Store.Chat di RAM browser (~15ms)
+    if (!resolvedId.startsWith('dom:') && waClient.pupPage) {
         try {
-            const chat = await waClient.getChatById(resolvedId);
-            if (chat) {
-                const msgs = await chat.fetchMessages({ limit: maxMsgs });
-                return (msgs || []).map((m) => ({
-                    id: m.id?._serialized || m.id?.id || String(m.timestamp),
-                    body: m.body || (m.hasMedia ? `[Media: ${m.type || 'file'}]` : ''),
-                    fromMe: Boolean(m.fromMe),
-                    timestamp: m.timestamp || 0,
-                    author: m._data?.notifyName || m.author || '',
-                    type: m.type || 'chat',
-                    hasMedia: Boolean(m.hasMedia)
-                }));
-            }
-        } catch (err) {
-            console.warn('[WA Web] getChatById/fetchMessages failed, trying Store.Chat fallback:', err.message || err);
-        }
-
-        if (waClient.pupPage) {
-            try {
-                const storeMsgs = await waClient.pupPage.evaluate(async (cid, lim) => {
-                    let c = window.Store?.Chat?.get ? window.Store.Chat.get(cid) : null;
-                    if (!c && window.Store?.WidFactory?.createWid && window.Store?.FindChat?.findOrCreateLatestChat) {
-                        try {
-                            const wid = window.Store.WidFactory.createWid(cid);
-                            const found = await window.Store.FindChat.findOrCreateLatestChat(wid);
-                            c = found?.chat || found || null;
-                        } catch {}
-                    }
-                    if (!c) return [];
-                    let arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : [];
-                    if (arr.length < lim && window.Store?.ConversationMsgs?.loadEarlierMsgs) {
-                        try {
-                            await window.Store.ConversationMsgs.loadEarlierMsgs(c);
-                            arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : arr;
-                        } catch {}
-                    }
-                    const out = [];
-                    for (const m of arr.slice(-lim)) {
-                        try {
-                            out.push({
-                                id: m.id?._serialized || m.id?.id || String(m.t || Date.now()),
-                                body: m.body || (m.type && m.type !== 'chat' ? `[${m.type}]` : ''),
-                                fromMe: Boolean(m.id?.fromMe),
-                                timestamp: m.t || 0,
-                                author: m.notifyName || m.author?.user || '',
-                                type: m.type || 'chat',
-                                hasMedia: Boolean(m.type && m.type !== 'chat')
-                            });
-                        } catch {}
-                    }
-                    return out;
-                }, resolvedId, maxMsgs);
-                if (Array.isArray(storeMsgs) && storeMsgs.length > 0) {
-                    return storeMsgs;
+            const storeRes = await withTimeout(waClient.pupPage.evaluate(async (cid, lim) => {
+                if (!window.Store?.Chat) {
+                    return { hasStore: false, messages: [] };
                 }
-            } catch (storeErr) {
-                console.warn('[WA Web] Store.Chat messages fallback failed:', storeErr.message || storeErr);
+                let c = window.Store.Chat.get ? window.Store.Chat.get(cid) : null;
+                if (!c && window.Store.Chat._models) {
+                    const raw = window.Store.Chat._models;
+                    const arr = Array.isArray(raw) ? raw : (typeof raw.values === 'function' ? Array.from(raw.values()) : Object.values(raw));
+                    c = arr.find((item) => item?.id?._serialized === cid) || null;
+                }
+                if (!c && window.Store?.WidFactory?.createWid && window.Store?.FindChat?.findOrCreateLatestChat) {
+                    try {
+                        const wid = window.Store.WidFactory.createWid(cid);
+                        const found = await Promise.race([
+                            window.Store.FindChat.findOrCreateLatestChat(wid),
+                            new Promise((r) => setTimeout(() => r(null), 1200))
+                        ]);
+                        c = found?.chat || found || null;
+                    } catch {}
+                }
+                if (!c) return { hasStore: true, messages: [] };
+
+                let arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : [];
+                // Hanya tarik history dari server jika benar-benar belum ada pesan di RAM (dibatasi 1.5s)
+                if (arr.length === 0 && window.Store?.ConversationMsgs?.loadEarlierMsgs) {
+                    try {
+                        await Promise.race([
+                            window.Store.ConversationMsgs.loadEarlierMsgs(c),
+                            new Promise((r) => setTimeout(r, 1500))
+                        ]);
+                        arr = c.msgs?.getModelsArray ? c.msgs.getModelsArray() : arr;
+                    } catch {}
+                }
+
+                const out = [];
+                for (const m of arr.slice(-lim)) {
+                    try {
+                        const mType = m.type || 'chat';
+                        let body = m.body || m.caption || '';
+                        if (!body) {
+                            if (mType === 'revoked') body = 'Pesan ini dihapus';
+                            else if (mType !== 'chat') body = `[${mType}]`;
+                        }
+                        if (!body) continue;
+                        out.push({
+                            id: m.id?._serialized || m.id?.id || String(m.t || Date.now()),
+                            body,
+                            fromMe: Boolean(m.id?.fromMe),
+                            timestamp: m.t || 0,
+                            author: m.notifyName || m.senderObj?.pushname || m.senderObj?.name || m.author?.user || '',
+                            type: mType,
+                            hasMedia: Boolean(mType !== 'chat' && mType !== 'revoked')
+                        });
+                    } catch {}
+                }
+                out.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+                return { hasStore: true, messages: out };
+            }, resolvedId, maxMsgs), 2800, 'Store.Chat messages');
+
+            hasStore = Boolean(storeRes?.hasStore);
+            if (Array.isArray(storeRes?.messages) && storeRes.messages.length > 0) {
+                return storeRes.messages;
             }
+        } catch (storeErr) {
+            console.warn('[WA Web] Store.Chat messages check failed:', storeErr.message || storeErr);
         }
     }
 
-    // Fallback DOM: klik chat di #pane-side lalu baca isi pesan dari #main
+    // 2. Fallback waClient.getChatById + fetchMessages (hanya jika Store tersedia agar tidak membuang waktu timeout)
+    if (!resolvedId.startsWith('dom:') && hasStore) {
+        try {
+            const chat = await withTimeout(waClient.getChatById(resolvedId), 2500, 'getChatById');
+            if (chat) {
+                const msgs = await withTimeout(chat.fetchMessages({ limit: maxMsgs }), 3000, 'fetchMessages');
+                if (Array.isArray(msgs) && msgs.length > 0) {
+                    return msgs
+                        .map((m) => ({
+                            id: m.id?._serialized || m.id?.id || String(m.timestamp),
+                            body: m.body || (m.hasMedia ? `[Media: ${m.type || 'file'}]` : ''),
+                            fromMe: Boolean(m.fromMe),
+                            timestamp: m.timestamp || 0,
+                            author: m._data?.notifyName || m.author || '',
+                            type: m.type || 'chat',
+                            hasMedia: Boolean(m.hasMedia)
+                        }))
+                        .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+                }
+            }
+        } catch (err) {
+            console.warn('[WA Web] getChatById/fetchMessages failed, trying DOM fallback:', err.message || err);
+        }
+    }
+
+    // 3. Fallback DOM (diserialisasi agar klik antar chat tidak saling bertabrakan)
     if (waClient.pupPage) {
         try {
-            const targetName = String(chatId || '').startsWith('dom:')
-                ? String(chatId).slice(4).trim()
-                : resolvedId.split('@')[0];
+            const cacheEntry = global.__waRecentChatCache?.get(resolvedId) || global.__waRecentChatCache?.get(chatId);
+            const rawDomName = String(chatId || '').startsWith('dom:') ? String(chatId).slice(4).trim() : '';
+            const candidateNames = [rawDomName, cacheEntry?.name, resolvedId.split('@')[0]].filter(Boolean);
 
-            const clicked = await waClient.pupPage.evaluate((nameToFind) => {
-                const items = Array.from(document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]'));
-                const lower = nameToFind.toLowerCase();
-                for (const el of items) {
-                    const titleEl = el.querySelector('span[title]');
-                    const title = String(titleEl?.getAttribute('title') || '').trim();
-                    if (title && (title.toLowerCase() === lower || title.toLowerCase().includes(lower))) {
-                        el.scrollIntoView({ block: 'nearest' });
-                        el.click();
-                        return true;
-                    }
+            const domResult = await runDomSerialized(async () => {
+                const clickRes = await clickPaneSideChat(waClient.pupPage, candidateNames);
+                if (!clickRes.clicked && !clickRes.alreadyOpen) {
+                    return { messages: [], realWid: null, targetLabel: '' };
                 }
-                return false;
-            }, targetName);
 
-            if (clicked) {
-                await new Promise((r) => setTimeout(r, 650));
-                const domMsgs = await waClient.pupPage.evaluate((lim) => {
-                    const nodes = Array.from(document.querySelectorAll('#main div[data-id], #main .message-in, #main .message-out'));
+                // Poll cepat #main hingga header cocok & bubble pesan termuat (maks ~1.5s, rata-rata 120-350ms)
+                const deadline = Date.now() + 1500;
+                const lowerTargets = candidateNames.map((n) => n.toLowerCase());
+                while (Date.now() < deadline) {
+                    const readyState = await withTimeout(waClient.pupPage.evaluate((targets) => {
+                        const main = document.querySelector('#main');
+                        if (!main) return { hasMain: false, headerMatch: false, msgCount: 0 };
+                        const hdr = String(
+                            main.querySelector('header span[title]')?.getAttribute('title') ||
+                            main.querySelector('header')?.innerText ||
+                            ''
+                        ).toLowerCase();
+                        const headerMatch = targets.some((t) => hdr.includes(t) || (t.length >= 8 && hdr.replace(/\D/g, '').includes(t.replace(/\D/g, '').slice(-9))));
+                        const msgCount = main.querySelectorAll('div[data-id], .message-in, .message-out').length;
+                        return { hasMain: true, headerMatch, msgCount };
+                    }, lowerTargets), 1000, 'DOM poll').catch(() => ({ hasMain: false, headerMatch: false, msgCount: 0 }));
+
+                    if (readyState.hasMain && readyState.headerMatch && readyState.msgCount > 0) {
+                        break;
+                    }
+                    if (readyState.hasMain && readyState.headerMatch && (deadline - Date.now()) < 900) {
+                        break;
+                    }
+                    await new Promise((r) => setTimeout(r, 120));
+                }
+
+                return await withTimeout(waClient.pupPage.evaluate((lim) => {
+                    let nodes = Array.from(document.querySelectorAll('#main div[data-id]'));
+                    if (nodes.length === 0) {
+                        nodes = Array.from(document.querySelectorAll('#main .message-in, #main .message-out'));
+                    }
                     const seen = new Set();
                     const out = [];
+                    let realWid = null;
+                    let lastSeenTs = 0;
+
                     for (const node of nodes.slice(-lim * 2)) {
                         try {
-                            const dataId = node.getAttribute('data-id') || '';
+                            const dataId = node.getAttribute('data-id') || node.closest('[data-id]')?.getAttribute('data-id') || '';
                             if (dataId && seen.has(dataId)) continue;
+
+                            if (!realWid && dataId) {
+                                const widMatch = dataId.match(/^(?:true|false)_([^_]+@(?:c\.us|g\.us|lid))_/);
+                                if (widMatch) realWid = widMatch[1];
+                            }
+
                             const isOut = node.classList.contains('message-out') || Boolean(node.querySelector('.message-out')) || dataId.startsWith('true_');
                             const isIn = node.classList.contains('message-in') || Boolean(node.querySelector('.message-in')) || dataId.startsWith('false_');
                             if (!isOut && !isIn) continue;
 
-                            const textNodes = Array.from(node.querySelectorAll('span.selectable-text, div.selectable-text'));
-                            const body = textNodes.map((n) => n.innerText || n.textContent || '').join('\n').trim();
+                            const allTextEls = Array.from(node.querySelectorAll('span.selectable-text, div.selectable-text'));
+                            const topTextEls = allTextEls.filter((t) => {
+                                if (t.closest('[data-testid="quoted-message"]')) return false;
+                                const parentSel = t.parentElement?.closest('span.selectable-text, div.selectable-text');
+                                return !parentSel || !node.contains(parentSel);
+                            });
+                            let body = topTextEls.map((n) => n.innerText || n.textContent || '').join('\n').trim();
+                            let msgType = 'chat';
+                            let hasMedia = false;
+
+                            if (!body) {
+                                if (node.querySelector('[data-testid*="audio"], [aria-label*="Voice"], [aria-label*="Pesan suara"]')) {
+                                    body = '[Pesan Suara]'; msgType = 'ptt'; hasMedia = true;
+                                } else if (node.querySelector('[data-testid*="document"]')) {
+                                    body = '[Dokumen]'; msgType = 'document'; hasMedia = true;
+                                } else if (node.querySelector('video, [data-testid*="video"]')) {
+                                    body = '[Video]'; msgType = 'video'; hasMedia = true;
+                                } else if (node.querySelector('img[src^="blob:"], [data-testid*="image"], [data-testid*="media"]')) {
+                                    body = '[Media]'; msgType = 'image'; hasMedia = true;
+                                } else if (node.innerText && /dihapus|deleted/i.test(node.innerText)) {
+                                    body = 'Pesan ini dihapus'; msgType = 'revoked';
+                                }
+                            }
                             if (!body) continue;
 
                             if (dataId) seen.add(dataId);
-                            let ts = Math.floor(Date.now() / 1000);
+
+                            let ts = 0;
+                            let author = '';
                             const pre = node.querySelector('[data-pre-plain-text]')?.getAttribute('data-pre-plain-text') || '';
-                            const mDate = pre.match(/\[(\d{1,2})[:.](\d{2}),?\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})\]/);
-                            if (mDate) {
-                                const yr = mDate[5].length === 2 ? `20${mDate[5]}` : mDate[5];
-                                const parsed = new Date(`${yr}-${mDate[4].padStart(2, '0')}-${mDate[3].padStart(2, '0')}T${mDate[1].padStart(2, '0')}:${mDate[2]}:00`);
-                                if (!isNaN(parsed.getTime())) ts = Math.floor(parsed.getTime() / 1000);
+                            const mPre = pre.match(/^\[(\d{1,2})[:.](\d{2}),?\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})\]\s*(.*?):\s*$/);
+                            if (mPre) {
+                                const yr = mPre[5].length === 2 ? `20${mPre[5]}` : mPre[5];
+                                let day = parseInt(mPre[3], 10);
+                                let month = parseInt(mPre[4], 10);
+                                if (month > 12 && day <= 12) {
+                                    const tmp = day; day = month; month = tmp;
+                                }
+                                const parsed = new Date(`${yr}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${mPre[1].padStart(2, '0')}:${mPre[2]}:00`);
+                                if (!isNaN(parsed.getTime())) {
+                                    ts = Math.floor(parsed.getTime() / 1000);
+                                    lastSeenTs = ts;
+                                }
+                                author = isOut ? '' : (mPre[6] || '').trim();
+                            } else if (lastSeenTs > 0) {
+                                ts = lastSeenTs;
                             }
 
                             out.push({
@@ -1241,18 +1476,21 @@ exports.getChatMessages = async (chatId, limit = 30) => {
                                 body,
                                 fromMe: isOut,
                                 timestamp: ts,
-                                author: '',
-                                type: 'chat',
-                                hasMedia: false
+                                author,
+                                type: msgType,
+                                hasMedia
                             });
                         } catch {}
                     }
-                    return out.slice(-lim);
-                }, maxMsgs);
+                    return { messages: out.slice(-lim), realWid };
+                }, maxMsgs), 2000, 'DOM scrape');
+            });
 
-                if (Array.isArray(domMsgs) && domMsgs.length > 0) {
-                    return domMsgs;
-                }
+            if (domResult?.realWid && rawDomName) {
+                domWidMap.set(rawDomName.toLowerCase(), domResult.realWid);
+            }
+            if (Array.isArray(domResult?.messages) && domResult.messages.length > 0) {
+                return domResult.messages;
             }
         } catch (domErr) {
             console.warn('[WA Web] DOM messages fallback failed:', domErr.message || domErr);
@@ -1293,42 +1531,47 @@ exports.sendChatMessageDirect = async (chatId, message) => {
     if (!chatId || !message || !String(message).trim()) {
         throw Object.assign(new Error('Pesan tidak boleh kosong.'), { statusCode: 400 });
     }
+    const textBody = String(message).trim();
+    const rawStr = String(chatId || '').trim();
     let targetId = await resolveRealChatId(chatId);
 
-    if (targetId.startsWith('dom:') && waClient.pupPage) {
-        const targetName = targetId.slice(4).trim();
-        const clicked = await waClient.pupPage.evaluate((nameToFind) => {
-            const items = Array.from(document.querySelectorAll('#pane-side [role="listitem"], #pane-side [data-testid="cell-frame-container"]'));
-            const lower = nameToFind.toLowerCase();
-            for (const el of items) {
-                const titleEl = el.querySelector('span[title]');
-                const title = String(titleEl?.getAttribute('title') || '').trim();
-                if (title && (title.toLowerCase() === lower || title.toLowerCase().includes(lower))) {
-                    el.click();
-                    return true;
+    const sendViaDom = async (candidateName) => {
+        if (!waClient.pupPage || !candidateName) return null;
+        return await runDomSerialized(async () => {
+            const clickRes = await clickPaneSideChat(waClient.pupPage, [candidateName]);
+            if (!clickRes.clicked && !clickRes.alreadyOpen) {
+                throw Object.assign(new Error(`Chat "${candidateName}" tidak ditemukan di WhatsApp Web.`), { statusCode: 404 });
+            }
+            if (!clickRes.alreadyOpen) {
+                await new Promise((r) => setTimeout(r, 350));
+            }
+            const inputBox = await waClient.pupPage.$('#main footer div[contenteditable="true"]');
+            if (!inputBox) {
+                throw Object.assign(new Error('Kolom input pesan WhatsApp Web tidak ditemukan.'), { statusCode: 500 });
+            }
+            await inputBox.focus();
+            const lines = textBody.split(/\r?\n/);
+            for (let i = 0; i < lines.length; i++) {
+                if (lines[i]) await waClient.pupPage.keyboard.type(lines[i]);
+                if (i < lines.length - 1) {
+                    await waClient.pupPage.keyboard.down('Shift');
+                    await waClient.pupPage.keyboard.press('Enter');
+                    await waClient.pupPage.keyboard.up('Shift');
                 }
             }
-            return false;
-        }, targetName);
+            await waClient.pupPage.keyboard.press('Enter');
+            return {
+                id: `dom_sent_${Date.now()}`,
+                chatId: targetId,
+                body: textBody,
+                fromMe: true,
+                timestamp: Math.floor(Date.now() / 1000)
+            };
+        });
+    };
 
-        if (!clicked) {
-            throw Object.assign(new Error(`Chat "${targetName}" tidak ditemukan di WhatsApp Web.`), { statusCode: 404 });
-        }
-        await new Promise((r) => setTimeout(r, 400));
-        const inputBox = await waClient.pupPage.$('#main footer div[contenteditable="true"]');
-        if (!inputBox) {
-            throw Object.assign(new Error('Kolom input pesan WhatsApp Web tidak ditemukan.'), { statusCode: 500 });
-        }
-        await inputBox.focus();
-        await waClient.pupPage.keyboard.type(String(message).trim());
-        await waClient.pupPage.keyboard.press('Enter');
-        return {
-            id: `dom_sent_${Date.now()}`,
-            chatId: targetId,
-            body: String(message).trim(),
-            fromMe: true,
-            timestamp: Math.floor(Date.now() / 1000)
-        };
+    if (targetId.startsWith('dom:') && waClient.pupPage) {
+        return await sendViaDom(targetId.slice(4).trim());
     }
 
     if (!targetId.includes('@')) {
@@ -1337,12 +1580,24 @@ exports.sendChatMessageDirect = async (chatId, message) => {
         else if (digits.startsWith('8')) digits = `62${digits}`;
         targetId = `${digits}@c.us`;
     }
-    const sent = await waClient.sendMessage(targetId, String(message).trim());
-    return {
-        id: sent?.id?._serialized || String(Date.now()),
-        chatId: targetId,
-        body: String(message).trim(),
-        fromMe: true,
-        timestamp: Math.floor(Date.now() / 1000)
-    };
+
+    try {
+        const sent = await withTimeout(waClient.sendMessage(targetId, textBody), 10000, 'sendMessage');
+        return {
+            id: sent?.id?._serialized || String(Date.now()),
+            chatId: targetId,
+            body: textBody,
+            fromMe: true,
+            timestamp: Math.floor(Date.now() / 1000)
+        };
+    } catch (sendErr) {
+        const fallbackName = rawStr.startsWith('dom:')
+            ? rawStr.slice(4).trim()
+            : (global.__waRecentChatCache?.get(targetId)?.name || '');
+        if (fallbackName && waClient.pupPage) {
+            console.warn('[WA Web] sendMessage failed, trying DOM fallback:', sendErr.message || sendErr);
+            return await sendViaDom(fallbackName);
+        }
+        throw sendErr;
+    }
 };

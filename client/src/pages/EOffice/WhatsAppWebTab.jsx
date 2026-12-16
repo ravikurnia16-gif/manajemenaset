@@ -17,6 +17,7 @@ export default function WhatsAppWebTab() {
     const [selectedChat, setSelectedChat] = useState(null);
     const [messages, setMessages] = useState([]);
     const [loadingMessages, setLoadingMessages] = useState(false);
+    const [msgError, setMsgError] = useState('');
     const [replyText, setReplyText] = useState('');
     const [sending, setSending] = useState(false);
     const [showNewMsg, setShowNewMsg] = useState(false);
@@ -24,12 +25,14 @@ export default function WhatsAppWebTab() {
     const [newMessage, setNewMessage] = useState('');
     const [sendingNew, setSendingNew] = useState(false);
     const messagesEndRef = useRef(null);
+    const activeMsgReqSeqRef = useRef(0);
+    const msgAbortRef = useRef(null);
 
     const fetchChats = useCallback(async () => {
         setLoadingChats(true);
         setChatError('');
         try {
-            const res = await api.get('/whatsapp/web/chats', { params: { limit: 30 } });
+            const res = await api.get('/whatsapp/web/chats', { params: { limit: 30 }, timeout: 15000 });
             setChats(res.data?.chats || []);
         } catch (err) {
             console.error('Failed to fetch WA chats:', err);
@@ -61,24 +64,42 @@ export default function WhatsAppWebTab() {
 
     const fetchMessages = useCallback(async (chatId) => {
         if (!chatId) return;
+        if (msgAbortRef.current) {
+            msgAbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        msgAbortRef.current = controller;
+        const seq = ++activeMsgReqSeqRef.current;
+
         setLoadingMessages(true);
+        setMsgError('');
         try {
             const res = await api.get(`/whatsapp/web/chats/${encodeURIComponent(chatId)}/messages`, {
-                params: { limit: 30 }
+                params: { limit: 30 },
+                timeout: 15000,
+                signal: controller.signal
             });
+            if (activeMsgReqSeqRef.current !== seq) return;
             setMessages(res.data?.messages || []);
             setTimeout(() => {
                 messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
             }, 60);
         } catch (err) {
+            if (activeMsgReqSeqRef.current !== seq) return;
+            if (err.code === 'ERR_CANCELED' || err.name === 'CanceledError') return;
             console.error('Failed to fetch messages:', err);
+            setMsgError(err.response?.data?.error || (err.code === 'ECONNABORTED' ? 'Waktu muat pesan habis. Klik Muat Ulang.' : 'Gagal memuat pesan WhatsApp.'));
         } finally {
-            setLoadingMessages(false);
+            if (activeMsgReqSeqRef.current === seq) {
+                setLoadingMessages(false);
+            }
         }
     }, []);
 
     const handleSelectChat = (chat) => {
         setSelectedChat(chat);
+        setMessages([]);
+        setMsgError('');
         fetchMessages(chat.id);
     };
 
@@ -362,6 +383,19 @@ export default function WhatsAppWebTab() {
                                         <div className="flex items-center justify-center py-8 text-xs font-semibold text-slate-600 gap-2">
                                             <Loader2 size={16} className="animate-spin text-emerald-700" />
                                             Memuat pesan...
+                                        </div>
+                                    ) : msgError ? (
+                                        <div className="flex flex-col items-center justify-center py-8 gap-2 text-center">
+                                            <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
+                                                {msgError}
+                                            </p>
+                                            <button
+                                                type="button"
+                                                onClick={() => fetchMessages(selectedChat.id)}
+                                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                                            >
+                                                Coba Muat Ulang
+                                            </button>
                                         </div>
                                     ) : messages.length === 0 ? (
                                         <div className="text-center py-8 text-xs text-slate-500">
