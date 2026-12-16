@@ -2793,7 +2793,7 @@ model AmbulanceSyncState {
 
 model SaranaAnnualProject {
   id               Int                 @id @default(autoincrement())
-  name             String
+  name             String              @db.Text
   target           String              @db.Text
   targetFinishDate DateTime?
   status           String              @default("ON_PROGRESS") // ON_PROGRESS | SELESAI | DITUNDA
@@ -2811,7 +2811,7 @@ model SaranaProjectStep {
   projectId           Int
   project             SaranaAnnualProject    @relation(fields: [projectId], references: [id], onDelete: Cascade)
   stepOrder           Int                    @default(1)
-  title               String
+  title               String                 @db.Text
   picUserId           Int?
   picName             String?
   estimatedStartDate  DateTime?
@@ -2834,7 +2834,7 @@ model SaranaProjectSubStep {
   stepId              Int
   step                SaranaProjectStep      @relation(fields: [stepId], references: [id], onDelete: Cascade)
   subStepOrder        Int                    @default(1)
-  title               String
+  title               String                 @db.Text
   picUserId           Int?
   picName             String?
   estimatedStartDate  DateTime?
