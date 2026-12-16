@@ -15,6 +15,51 @@ const STEP_STATUS_BADGE = {
     DITUNDA: { label: 'Ditunda', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
 };
 
+const PROJECT_FRAME_THEMES = [
+    {
+        card: 'border-2 border-blue-200 border-l-[6px] border-l-blue-600',
+        headerBg: 'bg-gradient-to-r from-blue-50/60 via-white to-white hover:from-blue-50/90',
+        divider: 'border-t-2 border-blue-200/80',
+        numBadge: 'bg-blue-600 text-white shadow-2xs',
+        progressBar: 'bg-blue-600'
+    },
+    {
+        card: 'border-2 border-emerald-200 border-l-[6px] border-l-emerald-600',
+        headerBg: 'bg-gradient-to-r from-emerald-50/60 via-white to-white hover:from-emerald-50/90',
+        divider: 'border-t-2 border-emerald-200/80',
+        numBadge: 'bg-emerald-600 text-white shadow-2xs',
+        progressBar: 'bg-emerald-600'
+    },
+    {
+        card: 'border-2 border-violet-200 border-l-[6px] border-l-violet-600',
+        headerBg: 'bg-gradient-to-r from-violet-50/60 via-white to-white hover:from-violet-50/90',
+        divider: 'border-t-2 border-violet-200/80',
+        numBadge: 'bg-violet-600 text-white shadow-2xs',
+        progressBar: 'bg-violet-600'
+    },
+    {
+        card: 'border-2 border-amber-200 border-l-[6px] border-l-amber-500',
+        headerBg: 'bg-gradient-to-r from-amber-50/60 via-white to-white hover:from-amber-50/90',
+        divider: 'border-t-2 border-amber-200/80',
+        numBadge: 'bg-amber-600 text-white shadow-2xs',
+        progressBar: 'bg-amber-500'
+    },
+    {
+        card: 'border-2 border-teal-200 border-l-[6px] border-l-teal-600',
+        headerBg: 'bg-gradient-to-r from-teal-50/60 via-white to-white hover:from-teal-50/90',
+        divider: 'border-t-2 border-teal-200/80',
+        numBadge: 'bg-teal-600 text-white shadow-2xs',
+        progressBar: 'bg-teal-600'
+    },
+    {
+        card: 'border-2 border-rose-200 border-l-[6px] border-l-rose-500',
+        headerBg: 'bg-gradient-to-r from-rose-50/60 via-white to-white hover:from-rose-50/90',
+        divider: 'border-t-2 border-rose-200/80',
+        numBadge: 'bg-rose-600 text-white shadow-2xs',
+        progressBar: 'bg-rose-500'
+    }
+];
+
 export default function AnnualProjectsTab({ user = {}, staffList = [], setLightboxPhoto }) {
     const posLower = (user?.position || '').toLowerCase();
     const fallbackCanManage = ['SUPER_ADMIN', 'KABID_SARPRAS'].includes(user?.role) ||
@@ -24,6 +69,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
     const [canManage, setCanManage] = useState(fallbackCanManage);
     const [loading, setLoading] = useState(true);
     const [expandedIds, setExpandedIds] = useState(new Set());
+    const [expandedStepIds, setExpandedStepIds] = useState(new Set());
     const [expandedLogs, setExpandedLogs] = useState({});
 
     // Project Create/Edit Modal
@@ -61,11 +107,22 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
             const list = res.data?.projects || [];
             setProjects(list);
             setCanManage(Boolean(res.data?.canManage));
-            const autoExp = new Set();
-            list.forEach((p) => {
-                if (p.isAssignedPic || list.length <= 3) autoExp.add(p.id);
+            const validProjectIds = new Set(list.map((p) => p.id));
+            setExpandedIds((prev) => {
+                const next = new Set();
+                prev.forEach((id) => {
+                    if (validProjectIds.has(id)) next.add(id);
+                });
+                return next;
             });
-            setExpandedIds(autoExp);
+            const validStepIds = new Set(list.flatMap((p) => (p.steps || []).map((s) => s.id)));
+            setExpandedStepIds((prev) => {
+                const next = new Set();
+                prev.forEach((id) => {
+                    if (validStepIds.has(id)) next.add(id);
+                });
+                return next;
+            });
         } catch (err) {
             console.error('Failed to fetch annual projects:', err);
         } finally {
@@ -82,6 +139,15 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
             const next = new Set(prev);
             if (next.has(id)) next.delete(id);
             else next.add(id);
+            return next;
+        });
+    };
+
+    const toggleStepExpand = (stepId) => {
+        setExpandedStepIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(stepId)) next.delete(stepId);
+            else next.add(stepId);
             return next;
         });
     };
@@ -203,19 +269,33 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
         });
     };
 
-    const handleSaveProject = async (e) => {
-        e.preventDefault();
+    const handleSaveProject = async (e, forceDraft = false) => {
+        if (e && e.preventDefault) e.preventDefault();
         if (savingProject) return;
         setProjectFormError('');
 
+        const isDraft = forceDraft === true;
+        const effectiveStatus = isDraft
+            ? 'DRAFT'
+            : (projectForm.status === 'DRAFT' ? 'ON_PROGRESS' : (projectForm.status || 'ON_PROGRESS'));
+
+        if (!String(projectForm.name || '').trim()) {
+            setProjectFormError('Nama proyek wajib diisi.');
+            return;
+        }
+        if (!isDraft && !String(projectForm.target || '').trim()) {
+            setProjectFormError('Target proyek wajib diisi.');
+            return;
+        }
+
         const projDate = projectForm.targetFinishDate;
-        if (!projDate) {
+        if (!isDraft && !projDate) {
             setProjectFormError('Target tanggal selesai proyek wajib diisi.');
             return;
         }
 
         const validSteps = (projectForm.steps || []).filter((s) => s && String(s.title || '').trim());
-        if (validSteps.length === 0) {
+        if (!isDraft && validSteps.length === 0) {
             setProjectFormError('Minimal harus ada 1 langkah pekerjaan.');
             return;
         }
@@ -224,7 +304,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
         for (const st of validSteps) {
             const stName = String(st.title).trim();
             totalStepWeight += parseInt(st.weightPercent || 0, 10) || 0;
-            if (!st.estimatedFinishDate) {
+            if (!isDraft && !st.estimatedFinishDate) {
                 setProjectFormError(`Tanggal target langkah "${stName}" wajib diisi.`);
                 return;
             }
@@ -232,7 +312,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                 setProjectFormError(`Estimasi mulai langkah "${stName}" (${st.estimatedStartDate}) tidak boleh melewati target selesai (${st.estimatedFinishDate}).`);
                 return;
             }
-            if (st.estimatedFinishDate > projDate) {
+            if (projDate && st.estimatedFinishDate && st.estimatedFinishDate > projDate) {
                 setProjectFormError(`Tanggal langkah "${stName}" (${st.estimatedFinishDate}) tidak boleh melebihi target selesai proyek (${projDate}).`);
                 return;
             }
@@ -242,7 +322,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                 for (const sub of validSubs) {
                     const subName = String(sub.title).trim();
                     totalSubWeight += parseInt(sub.weightPercent || 0, 10) || 0;
-                    if (!sub.estimatedFinishDate) {
+                    if (!isDraft && !sub.estimatedFinishDate) {
                         setProjectFormError(`Tanggal target sub-langkah "${subName}" wajib diisi.`);
                         return;
                     }
@@ -250,28 +330,33 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                         setProjectFormError(`Estimasi mulai sub-langkah "${subName}" (${sub.estimatedStartDate}) tidak boleh melewati target selesai (${sub.estimatedFinishDate}).`);
                         return;
                     }
-                    if (sub.estimatedFinishDate > st.estimatedFinishDate) {
+                    if (st.estimatedFinishDate && sub.estimatedFinishDate && sub.estimatedFinishDate > st.estimatedFinishDate) {
                         setProjectFormError(`Tanggal sub-langkah "${subName}" (${sub.estimatedFinishDate}) tidak boleh melebihi target langkah induk "${stName}" (${st.estimatedFinishDate}).`);
                         return;
                     }
                 }
-                if (totalSubWeight !== 100) {
+                if (!isDraft && totalSubWeight !== 100) {
                     setProjectFormError(`Total bobot sub-langkah pada "${stName}" harus tepat 100% (saat ini ${totalSubWeight}%).`);
                     return;
                 }
             }
         }
-        if (totalStepWeight !== 100) {
+        if (!isDraft && totalStepWeight !== 100) {
             setProjectFormError(`Total bobot seluruh langkah proyek harus tepat 100% (saat ini ${totalStepWeight}%).`);
             return;
         }
 
+        const payload = {
+            ...projectForm,
+            status: effectiveStatus
+        };
+
         setSavingProject(true);
         try {
             if (editingProject) {
-                await api.put(`/weekly-sarana/projects/${editingProject.id}`, projectForm);
+                await api.put(`/weekly-sarana/projects/${editingProject.id}`, payload);
             } else {
-                await api.post('/weekly-sarana/projects', projectForm);
+                await api.post('/weekly-sarana/projects', payload);
             }
             setShowProjectModal(false);
             await fetchProjects();
@@ -527,28 +612,46 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                     )}
                 </div>
             ) : (
-                <div className="space-y-3">
+                <div className="space-y-4">
                     {projects.map((proj, pIdx) => {
                         const isExpanded = expandedIds.has(proj.id);
                         const acc = proj.accumulatedProgress || 0;
+                        const frameTheme = PROJECT_FRAME_THEMES[pIdx % PROJECT_FRAME_THEMES.length];
                         return (
-                            <div key={proj.id} className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-                                <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                                    <div className="space-y-1.5 flex-1">
+                            <div key={proj.id} className={`bg-white rounded-2xl shadow-sm overflow-hidden transition-shadow hover:shadow-md ${frameTheme.card}`}>
+                                <div className={`p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 transition-colors ${frameTheme.headerBg}`}>
+                                    <div
+                                        onClick={() => toggleExpand(proj.id)}
+                                        className="space-y-1.5 flex-1 cursor-pointer"
+                                        title={isExpanded ? 'Tutup daftar langkah' : 'Lihat daftar langkah proyek'}
+                                    >
                                         <div className="flex flex-wrap items-center gap-2">
-                                            <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-black font-mono">
+                                            <span className={`px-2.5 py-0.5 rounded-lg text-[11px] font-black font-mono ${frameTheme.numBadge}`}>
                                                 #{pIdx + 1}
                                             </span>
                                             <h3 className="text-sm sm:text-base font-extrabold text-slate-800">{proj.name}</h3>
                                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                                proj.status === 'SELESAI' || acc >= 100
-                                                    ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
-                                                    : proj.status === 'DITUNDA'
-                                                        ? 'bg-amber-100 text-amber-800 border-amber-200'
-                                                        : 'bg-blue-100 text-blue-700 border-blue-200'
+                                                proj.status === 'DRAFT'
+                                                    ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                                    : proj.status === 'SELESAI' || acc >= 100
+                                                        ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                                        : proj.status === 'DITUNDA'
+                                                            ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                                            : 'bg-blue-100 text-blue-700 border-blue-200'
                                             }`}>
-                                                {proj.status === 'SELESAI' || acc >= 100 ? 'Selesai' : proj.status === 'DITUNDA' ? 'Ditunda' : 'On Progress'}
+                                                {proj.status === 'DRAFT'
+                                                    ? 'Draft'
+                                                    : proj.status === 'SELESAI' || acc >= 100
+                                                        ? 'Selesai'
+                                                        : proj.status === 'DITUNDA'
+                                                            ? 'Ditunda'
+                                                            : 'On Progress'}
                                             </span>
+                                            {proj.status === 'DRAFT' && (
+                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                                    Tanggal/PIC belum difinalkan
+                                                </span>
+                                            )}
                                             {proj.isAssignedPic && (
                                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200">
                                                     PIC Anda
@@ -557,7 +660,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                         </div>
 
                                         <p className="text-xs text-slate-600 leading-relaxed">
-                                            <span className="font-bold text-slate-700">Target:</span> {proj.target}
+                                            <span className="font-bold text-slate-700">Target:</span> {proj.target || <span className="italic text-slate-400">Belum ditentukan (Draft)</span>}
                                         </p>
 
                                         <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
@@ -583,7 +686,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                             </div>
                                             <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200/70">
                                                 <div
-                                                    className={`h-full transition-all duration-300 ${acc >= 100 ? 'bg-emerald-500' : 'bg-blue-600'}`}
+                                                    className={`h-full transition-all duration-300 ${acc >= 100 ? 'bg-emerald-500' : frameTheme.progressBar}`}
                                                     style={{ width: `${acc}%` }}
                                                 />
                                             </div>
@@ -613,10 +716,14 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                             <button
                                                 type="button"
                                                 onClick={() => toggleExpand(proj.id)}
-                                                className="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition ${
+                                                    isExpanded
+                                                        ? 'bg-indigo-600 text-white shadow-xs'
+                                                        : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
+                                                }`}
                                             >
                                                 {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                                                <span>{isExpanded ? 'Tutup' : 'Langkah'}</span>
+                                                <span>Langkah ({(proj.steps || []).length})</span>
                                             </button>
                                         </div>
                                     </div>
@@ -624,7 +731,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
 
                                 {/* Steps List */}
                                 {isExpanded && (
-                                    <div className="border-t border-slate-100 bg-slate-50/70 p-4 sm:p-5 space-y-3">
+                                    <div className={`${frameTheme.divider} bg-slate-50/80 p-4 sm:p-5 space-y-3`}>
                                         {(proj.steps || []).length === 0 ? (
                                             <p className="text-xs text-slate-400 italic">Belum ada langkah pekerjaan yang ditambahkan.</p>
                                         ) : (
@@ -632,11 +739,15 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                 const stMeta = STEP_STATUS_BADGE[step.status] || STEP_STATUS_BADGE.ON_PROGRESS;
                                                 const subSteps = Array.isArray(step.subSteps) ? step.subSteps : [];
                                                 const hasSubSteps = subSteps.length > 0;
+                                                const isStepExpanded = expandedStepIds.has(step.id);
                                                 const canUpdateThisStep = !hasSubSteps && (canManage || Number(step.picUserId) === Number(user?.id));
                                                 return (
                                                     <div key={step.id} className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3">
                                                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                                                            <div className="space-y-1 flex-1">
+                                                            <div
+                                                                onClick={hasSubSteps ? () => toggleStepExpand(step.id) : undefined}
+                                                                className={`space-y-1 flex-1 ${hasSubSteps ? 'cursor-pointer' : ''}`}
+                                                            >
                                                                 <div className="flex flex-wrap items-center gap-2">
                                                                     <span className="text-[11px] font-black text-slate-400 font-mono">
                                                                         {sIdx + 1}.
@@ -683,16 +794,18 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                 )}
                                                             </div>
 
-                                                            {(canUpdateThisStep || canManage) && (
+                                                            {(canUpdateThisStep || canManage || hasSubSteps) && (
                                                                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => openStartDateModal('step', step)}
-                                                                        className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-                                                                        title="Atur tanggal estimasi mulai kegiatan langkah ini"
-                                                                    >
-                                                                        <Calendar size={14} /> Estimasi Mulai
-                                                                    </button>
+                                                                    {(canUpdateThisStep || canManage) && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => openStartDateModal('step', step)}
+                                                                            className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                                                                            title="Atur tanggal estimasi mulai kegiatan langkah ini"
+                                                                        >
+                                                                            <Calendar size={14} /> Estimasi Mulai
+                                                                        </button>
+                                                                    )}
                                                                     {canUpdateThisStep && (
                                                                         <button
                                                                             type="button"
@@ -702,12 +815,26 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                             <CheckCircle2 size={14} /> Update Progress
                                                                         </button>
                                                                     )}
+                                                                    {hasSubSteps && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => toggleStepExpand(step.id)}
+                                                                            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition ${
+                                                                                isStepExpanded
+                                                                                    ? 'bg-indigo-600 text-white shadow-xs'
+                                                                                    : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
+                                                                            }`}
+                                                                        >
+                                                                            {isStepExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                                                            <span>Sub-Langkah ({subSteps.length})</span>
+                                                                        </button>
+                                                                    )}
                                                                 </div>
                                                             )}
                                                         </div>
 
                                                         {/* Sub-Steps */}
-                                                        {hasSubSteps && (
+                                                        {hasSubSteps && isStepExpanded && (
                                                             <div className="pl-4 sm:pl-6 border-l-2 border-indigo-100 space-y-2">
                                                                 {subSteps.map((sub, subIdx) => {
                                                                     const subMeta = STEP_STATUS_BADGE[sub.status] || STEP_STATUS_BADGE.ON_PROGRESS;
@@ -799,12 +926,23 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                             </button>
                         </div>
 
-                        <form onSubmit={handleSaveProject} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+                        <form noValidate onSubmit={(e) => handleSaveProject(e, false)} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+                            <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-amber-800 leading-relaxed">
+                                {projectForm.status === 'DRAFT' ? (
+                                    <span>
+                                        Proyek ini berstatus <strong>Draft</strong> (belum tampil ke PIC lain dan belum masuk rekap laporan pekanan). Klik <strong>Simpan Draft</strong> untuk menyimpan sementara, atau lengkapi tanggal target, PIC, serta bobot 100% lalu klik <strong>Simpan &amp; Aktifkan Proyek</strong>.
+                                    </span>
+                                ) : (
+                                    <span>
+                                        Tanggal target dan PIC belum ditentukan? Isi minimal <strong>Nama Proyek</strong> lalu klik <strong>Simpan Draft</strong> untuk melengkapinya nanti.
+                                    </span>
+                                )}
+                            </div>
+
                             <div>
                                 <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Nama Proyek *</label>
                                 <input
                                     type="text"
-                                    required
                                     value={projectForm.name}
                                     onChange={(e) => setProjectForm({ ...projectForm, name: e.target.value })}
                                     placeholder="Mis. Pengadaan Seragam / CCTV / Penataan Gudang"
@@ -813,9 +951,8 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                             </div>
 
                             <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Proyek *</label>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Proyek <span className="font-normal text-slate-400">(wajib saat proyek diaktifkan)</span></label>
                                 <textarea
-                                    required
                                     rows={2}
                                     value={projectForm.target}
                                     onChange={(e) => setProjectForm({ ...projectForm, target: e.target.value })}
@@ -826,10 +963,9 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Selesai Proyek *</label>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Selesai Proyek <span className="font-normal text-slate-400">(wajib saat proyek diaktifkan)</span></label>
                                     <input
                                         type="date"
-                                        required
                                         value={projectForm.targetFinishDate}
                                         onChange={(e) => setProjectForm({ ...projectForm, targetFinishDate: e.target.value })}
                                         className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
@@ -842,6 +978,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                         onChange={(e) => setProjectForm({ ...projectForm, status: e.target.value })}
                                         className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500"
                                     >
+                                        <option value="DRAFT">Draft (Belum Final)</option>
                                         <option value="ON_PROGRESS">On Progress</option>
                                         <option value="SELESAI">Selesai</option>
                                         <option value="DITUNDA">Ditunda</option>
@@ -1087,7 +1224,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                 </div>
                             )}
 
-                            <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+                            <div className="pt-3 border-t border-slate-100 flex flex-wrap justify-end gap-2">
                                 <button
                                     type="button"
                                     onClick={() => setShowProjectModal(false)}
@@ -1096,12 +1233,22 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                     Batal
                                 </button>
                                 <button
+                                    type="button"
+                                    disabled={savingProject}
+                                    onClick={() => handleSaveProject(null, true)}
+                                    className="px-4 py-2 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                    title="Simpan sementara meski tanggal target dan PIC belum ditentukan"
+                                >
+                                    {savingProject ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                    <span>Simpan Draft</span>
+                                </button>
+                                <button
                                     type="submit"
                                     disabled={savingProject}
                                     className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                                 >
                                     {savingProject ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                                    <span>Simpan Proyek</span>
+                                    <span>{projectForm.status === 'DRAFT' ? 'Simpan & Aktifkan Proyek' : 'Simpan Proyek'}</span>
                                 </button>
                             </div>
                         </form>

@@ -335,7 +335,7 @@ async function listProjects(user) {
         };
     });
 
-    return kabid ? mapped : mapped.filter((p) => p.isAssignedPic);
+    return kabid ? mapped : mapped.filter((p) => p.status !== 'DRAFT' && p.isAssignedPic);
 }
 
 function toYmd(val) {
@@ -347,9 +347,9 @@ function toYmd(val) {
     return d.isValid() ? d.tz(WIB_TZ).format('YYYY-MM-DD') : null;
 }
 
-function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
+function validateProjectHierarchy({ targetFinishDate, steps = [], isDraft = false }) {
     const projectYmd = toYmd(targetFinishDate);
-    if (!projectYmd) {
+    if (!isDraft && !projectYmd) {
         throw Object.assign(
             new Error('Target tanggal selesai proyek wajib diisi sebagai batas tanggal langkah.'),
             { statusCode: 400 }
@@ -359,11 +359,14 @@ function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
     const validSteps = (Array.isArray(steps) ? steps : []).filter(
         (s) => s && String(s.title || '').trim()
     );
-    if (validSteps.length === 0) {
+    if (!isDraft && validSteps.length === 0) {
         throw Object.assign(
             new Error('Minimal harus ada 1 langkah pekerjaan pada proyek.'),
             { statusCode: 400 }
         );
+    }
+    if (isDraft && validSteps.length === 0) {
+        return;
     }
 
     let totalStepWeight = 0;
@@ -375,19 +378,19 @@ function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
 
         const stepStartYmd = toYmd(s.estimatedStartDate);
         const stepYmd = toYmd(s.estimatedFinishDate);
-        if (!stepYmd) {
+        if (!isDraft && !stepYmd) {
             throw Object.assign(
                 new Error(`Tanggal target langkah "${stepLabel}" wajib diisi.`),
                 { statusCode: 400 }
             );
         }
-        if (stepStartYmd && stepStartYmd > stepYmd) {
+        if (stepStartYmd && stepYmd && stepStartYmd > stepYmd) {
             throw Object.assign(
                 new Error(`Tanggal estimasi mulai langkah "${stepLabel}" (${stepStartYmd}) tidak boleh melebihi target selesai (${stepYmd}).`),
                 { statusCode: 400 }
             );
         }
-        if (stepYmd > projectYmd) {
+        if (stepYmd && projectYmd && stepYmd > projectYmd) {
             throw Object.assign(
                 new Error(`Tanggal langkah "${stepLabel}" (${stepYmd}) tidak boleh melebihi target selesai proyek (${projectYmd}).`),
                 { statusCode: 400 }
@@ -407,26 +410,26 @@ function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
 
                 const subStartYmd = toYmd(sub.estimatedStartDate);
                 const subYmd = toYmd(sub.estimatedFinishDate);
-                if (!subYmd) {
+                if (!isDraft && !subYmd) {
                     throw Object.assign(
                         new Error(`Tanggal target sub-langkah "${subLabel}" pada langkah "${stepLabel}" wajib diisi.`),
                         { statusCode: 400 }
                     );
                 }
-                if (subStartYmd && subStartYmd > subYmd) {
+                if (subStartYmd && subYmd && subStartYmd > subYmd) {
                     throw Object.assign(
                         new Error(`Tanggal estimasi mulai sub-langkah "${subLabel}" (${subStartYmd}) tidak boleh melebihi target selesainya (${subYmd}).`),
                         { statusCode: 400 }
                     );
                 }
-                if (subYmd > stepYmd) {
+                if (subYmd && stepYmd && subYmd > stepYmd) {
                     throw Object.assign(
                         new Error(`Tanggal sub-langkah "${subLabel}" (${subYmd}) tidak boleh melebihi target langkah induk "${stepLabel}" (${stepYmd}).`),
                         { statusCode: 400 }
                     );
                 }
             }
-            if (totalSubWeight !== 100) {
+            if (!isDraft && totalSubWeight !== 100) {
                 throw Object.assign(
                     new Error(`Total bobot sub-langkah pada langkah "${stepLabel}" harus tepat 100% (saat ini ${totalSubWeight}%).`),
                     { statusCode: 400 }
@@ -435,7 +438,7 @@ function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
         }
     }
 
-    if (totalStepWeight !== 100) {
+    if (!isDraft && totalStepWeight !== 100) {
         throw Object.assign(
             new Error(`Total bobot seluruh langkah proyek harus tepat 100% (saat ini ${totalStepWeight}%).`),
             { statusCode: 400 }
@@ -445,18 +448,19 @@ function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
 
 async function createProject(data, user) {
     const { name, target, targetFinishDate, status = 'ON_PROGRESS', steps = [] } = data;
+    const isDraft = status === 'DRAFT';
     if (!name || !String(name).trim()) {
         throw Object.assign(new Error('Nama proyek wajib diisi.'), { statusCode: 400 });
     }
-    if (!target || !String(target).trim()) {
+    if (!isDraft && (!target || !String(target).trim())) {
         throw Object.assign(new Error('Target proyek wajib diisi.'), { statusCode: 400 });
     }
-    validateProjectHierarchy({ targetFinishDate, steps });
+    validateProjectHierarchy({ targetFinishDate, steps, isDraft });
 
     const created = await prisma.saranaAnnualProject.create({
         data: {
             name: String(name).trim(),
-            target: String(target).trim(),
+            target: target ? String(target).trim() : '',
             targetFinishDate: targetFinishDate ? new Date(targetFinishDate) : null,
             status,
             createdById: user?.id || null,
@@ -529,12 +533,23 @@ async function updateProject(projectId, data) {
     }
 
     const { name, target, targetFinishDate, status, steps } = data;
+    const nextStatus = status !== undefined ? status : existing.status;
+    const isDraft = nextStatus === 'DRAFT';
+    const effectiveName = name !== undefined ? name : existing.name;
+    const effectiveTarget = target !== undefined ? target : existing.target;
+    if (!effectiveName || !String(effectiveName).trim()) {
+        throw Object.assign(new Error('Nama proyek wajib diisi.'), { statusCode: 400 });
+    }
+    if (!isDraft && (!effectiveTarget || !String(effectiveTarget).trim())) {
+        throw Object.assign(new Error('Target proyek wajib diisi.'), { statusCode: 400 });
+    }
     const effectiveProjectDate = targetFinishDate !== undefined ? targetFinishDate : existing.targetFinishDate;
     const effectiveSteps = Array.isArray(steps) ? steps : existing.steps;
-    if (Array.isArray(steps) || targetFinishDate !== undefined) {
+    if (Array.isArray(steps) || targetFinishDate !== undefined || status !== undefined) {
         validateProjectHierarchy({
             targetFinishDate: effectiveProjectDate,
-            steps: effectiveSteps
+            steps: effectiveSteps,
+            isDraft
         });
     }
 
@@ -543,7 +558,7 @@ async function updateProject(projectId, data) {
             where: { id },
             data: {
                 ...(name !== undefined ? { name: String(name).trim() } : {}),
-                ...(target !== undefined ? { target: String(target).trim() } : {}),
+                ...(target !== undefined ? { target: String(target || '').trim() } : {}),
                 ...(targetFinishDate !== undefined
                     ? { targetFinishDate: targetFinishDate ? new Date(targetFinishDate) : null }
                     : {}),
@@ -745,19 +760,21 @@ async function updateStepProgress(stepId, data, user) {
             }
         });
 
-        // Auto-sync parent project status if all steps are 100%
-        const siblingSteps = await tx.saranaProjectStep.findMany({ where: { projectId: step.projectId } });
-        const acc = computeProjectProgress(siblingSteps);
-        if (siblingSteps.length > 0 && acc >= 100 && step.project?.status !== 'SELESAI') {
-            await tx.saranaAnnualProject.update({
-                where: { id: step.projectId },
-                data: { status: 'SELESAI' }
-            });
-        } else if (acc < 100 && step.project?.status === 'SELESAI') {
-            await tx.saranaAnnualProject.update({
-                where: { id: step.projectId },
-                data: { status: 'ON_PROGRESS' }
-            });
+        // Auto-sync parent project status if all steps are 100% (keep DRAFT as DRAFT)
+        if (step.project?.status !== 'DRAFT') {
+            const siblingSteps = await tx.saranaProjectStep.findMany({ where: { projectId: step.projectId } });
+            const acc = computeProjectProgress(siblingSteps);
+            if (siblingSteps.length > 0 && acc >= 100 && step.project?.status !== 'SELESAI') {
+                await tx.saranaAnnualProject.update({
+                    where: { id: step.projectId },
+                    data: { status: 'SELESAI' }
+                });
+            } else if (acc < 100 && step.project?.status === 'SELESAI') {
+                await tx.saranaAnnualProject.update({
+                    where: { id: step.projectId },
+                    data: { status: 'ON_PROGRESS' }
+                });
+            }
         }
 
         return up;
@@ -841,9 +858,9 @@ async function updateSubStepProgress(subStepId, data, user) {
             }
         });
 
-        // Recalculate parent project status
+        // Recalculate parent project status (keep DRAFT as DRAFT)
         const projectId = subStep.step?.projectId;
-        if (projectId) {
+        if (projectId && subStep.step?.project?.status !== 'DRAFT') {
             const allSteps = await tx.saranaProjectStep.findMany({ where: { projectId } });
             const acc = computeProjectProgress(allSteps);
             await tx.saranaAnnualProject.update({
@@ -1676,6 +1693,7 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
 
     const [projects, prevReport, routines, incidentals, weeklyObstacles, waridCount, unitOrderCount] = await Promise.all([
         prisma.saranaAnnualProject.findMany({
+            where: { status: { not: 'DRAFT' } },
             include: {
                 steps: {
                     orderBy: [{ stepOrder: 'asc' }, { id: 'asc' }],
