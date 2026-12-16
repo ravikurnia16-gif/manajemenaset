@@ -2695,7 +2695,12 @@ const LaporanStaff = () => {
                     {/* TAB: PROYEK TAHUNAN */}
                     {activeTab === 'proyek-tahunan' && (
                         <TabErrorBoundary>
-                            <AnnualProjectsTab key={`proj-${devClockVersion}`} user={user} staffList={staffList} />
+                            <AnnualProjectsTab
+                                key={`proj-${devClockVersion}`}
+                                user={user}
+                                staffList={staffList}
+                                setLightboxPhoto={setLightboxPhoto}
+                            />
                         </TabErrorBoundary>
                     )}
 

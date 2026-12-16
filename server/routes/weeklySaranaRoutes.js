@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { verifyToken } = require('../middleware/authMiddleware');
-const { handleUpload } = require('../middleware/uploadMiddleware');
+const { handleUpload, handleBulkUpload } = require('../middleware/uploadMiddleware');
 const ctrl = require('../controllers/weeklySaranaController');
 
 router.use(verifyToken);
@@ -18,8 +18,10 @@ router.get('/projects', ctrl.listProjects);
 router.post('/projects', ctrl.createProject);
 router.put('/projects/:id', ctrl.updateProject);
 router.delete('/projects/:id', ctrl.deleteProject);
-router.put('/steps/:stepId/progress', ctrl.updateStepProgress);
-router.put('/sub-steps/:subStepId/progress', ctrl.updateSubStepProgress);
+router.put('/steps/:stepId/progress', handleBulkUpload('photos', 10, 'laporan'), ctrl.updateStepProgress);
+router.put('/sub-steps/:subStepId/progress', handleBulkUpload('photos', 10, 'laporan'), ctrl.updateSubStepProgress);
+router.put('/steps/:stepId/start-date', ctrl.updateStepStartDate);
+router.put('/sub-steps/:subStepId/start-date', ctrl.updateSubStepStartDate);
 
 // Non Proyek (Rutin, Template Rutin ACC, Insidentil, Kendala)
 router.get('/routine-templates', ctrl.listRoutineTemplates);

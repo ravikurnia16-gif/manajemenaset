@@ -2,6 +2,7 @@ const weeklySaranaService = require('../services/weeklySaranaService');
 const minioService = require('../services/minioService');
 
 async function resolveUploadedPhoto(req) {
+    if (req.fileUrl) return req.fileUrl;
     if (!req.file) return req.body?.photoUrl || null;
     try {
         const uploadedUrl = await minioService.uploadFile(
@@ -15,6 +16,50 @@ async function resolveUploadedPhoto(req) {
         console.error('[WeeklySarana] MinIO upload error:', err.message);
         throw Object.assign(new Error('Gagal mengunggah foto bukti: ' + err.message), { statusCode: 500 });
     }
+}
+
+async function resolveUploadedPhotos(req) {
+    const urls = [];
+    const pushUrl = (u) => {
+        const clean = u ? String(u).trim() : '';
+        if (clean && !urls.includes(clean)) urls.push(clean);
+    };
+    if (Array.isArray(req.uploadedMedia)) {
+        for (const item of req.uploadedMedia) {
+            if (item?.url) pushUrl(item.url);
+        }
+    }
+    if (urls.length === 0 && Array.isArray(req.files) && req.files.length > 0) {
+        try {
+            for (const file of req.files) {
+                const uploadedUrl = await minioService.uploadFile(
+                    file.buffer,
+                    file.originalname,
+                    file.mimetype,
+                    'laporan'
+                );
+                pushUrl(uploadedUrl);
+            }
+        } catch (err) {
+            console.error('[WeeklySarana] MinIO bulk upload error:', err.message);
+            throw Object.assign(new Error('Gagal mengunggah foto bukti: ' + err.message), { statusCode: 500 });
+        }
+    }
+    if (urls.length === 0 && (req.fileUrl || req.file)) {
+        pushUrl(await resolveUploadedPhoto(req));
+    }
+    if (Array.isArray(req.body?.photoUrls)) {
+        for (const u of req.body.photoUrls) pushUrl(u);
+    } else if (typeof req.body?.photoUrls === 'string' && req.body.photoUrls.trim()) {
+        try {
+            const parsed = JSON.parse(req.body.photoUrls);
+            if (Array.isArray(parsed)) parsed.forEach(pushUrl);
+        } catch {
+            pushUrl(req.body.photoUrls);
+        }
+    }
+    if (req.body?.photoUrl) pushUrl(req.body.photoUrl);
+    return urls;
 }
 
 exports.getDevClock = async (req, res) => {
@@ -80,9 +125,41 @@ exports.deleteProject = async (req, res) => {
     }
 };
 
+exports.updateStepStartDate = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateStepStartDate(
+            req.params.stepId,
+            req.body?.estimatedStartDate,
+            req.user
+        );
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateSubStepStartDate = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateSubStepStartDate(
+            req.params.subStepId,
+            req.body?.estimatedStartDate,
+            req.user
+        );
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
 exports.updateStepProgress = async (req, res) => {
     try {
-        const updated = await weeklySaranaService.updateStepProgress(req.params.stepId, req.body, req.user);
+        const payload = { ...req.body };
+        const photoUrls = await resolveUploadedPhotos(req);
+        if (photoUrls.length > 0) {
+            payload.photoUrls = photoUrls;
+            payload.photoUrl = photoUrls[0];
+        }
+        const updated = await weeklySaranaService.updateStepProgress(req.params.stepId, payload, req.user);
         res.json(updated);
     } catch (err) {
         res.status(err.statusCode || 500).json({ error: err.message });
@@ -91,7 +168,13 @@ exports.updateStepProgress = async (req, res) => {
 
 exports.updateSubStepProgress = async (req, res) => {
     try {
-        const updated = await weeklySaranaService.updateSubStepProgress(req.params.subStepId, req.body, req.user);
+        const payload = { ...req.body };
+        const photoUrls = await resolveUploadedPhotos(req);
+        if (photoUrls.length > 0) {
+            payload.photoUrls = photoUrls;
+            payload.photoUrl = photoUrls[0];
+        }
+        const updated = await weeklySaranaService.updateSubStepProgress(req.params.subStepId, payload, req.user);
         res.json(updated);
     } catch (err) {
         res.status(err.statusCode || 500).json({ error: err.message });

@@ -156,6 +156,7 @@ async function syncActivityToDailyReport({
     title,
     progress = 0,
     photoUrl = null,
+    photoUrls = null,
     targetDateStr = null
 }) {
     if (!user?.id || !sourceKey || !title) return;
@@ -178,6 +179,8 @@ async function syncActivityToDailyReport({
         });
 
         const meta = (existing?.metadata && typeof existing.metadata === 'object') ? { ...existing.metadata } : {};
+        const findByKey = (arr) => (Array.isArray(arr) ? arr.find((it) => it?.sourceKey === sourceKey) : null);
+        const prevItem = findByKey(meta.completedItems) || findByKey(meta.inProgressItems) || findByKey(meta.obstacleItems);
         const filterOutKey = (arr) => (Array.isArray(arr) ? arr.filter((it) => it?.sourceKey !== sourceKey) : []);
 
         let completedItems = filterOutKey(meta.completedItems);
@@ -185,13 +188,26 @@ async function syncActivityToDailyReport({
         let obstacleItems = filterOutKey(meta.obstacleItems);
         const tomorrowPlans = Array.isArray(meta.tomorrowPlans) ? meta.tomorrowPlans : [];
 
+        const clampedProgress = Math.min(100, Math.max(0, Number(progress) || 0));
+        const incomingPhotos = Array.isArray(photoUrls)
+            ? photoUrls.filter(Boolean).map(String)
+            : (photoUrl ? [String(photoUrl)] : []);
+        const prevPhotos = Array.isArray(prevItem?.photos)
+            ? prevItem.photos
+            : (prevItem?.photo ? [prevItem.photo] : []);
+        const resolvedPhotos = incomingPhotos.length > 0 ? incomingPhotos : prevPhotos;
+        const resolvedPhoto = resolvedPhotos[0] || null;
+
         const entry = {
             title,
             text: title,
-            progress: Math.min(100, Math.max(0, Number(progress) || 0)),
+            progress: clampedProgress,
+            progressPercentage: clampedProgress,
+            percentage: clampedProgress,
             sourceType: 'WEEKLY_SARANA',
             sourceKey,
-            ...(photoUrl ? { photo: photoUrl, photos: [photoUrl] } : {}),
+            ...(resolvedPhoto ? { photo: resolvedPhoto } : {}),
+            ...(resolvedPhotos.length > 0 ? { photos: resolvedPhotos } : {}),
             updatedAt: new Date().toISOString()
         };
 
@@ -265,13 +281,13 @@ async function listProjects(user) {
                         include: {
                             logs: {
                                 orderBy: { createdAt: 'desc' },
-                                take: 5
+                                take: 15
                             }
                         }
                     },
                     logs: {
                         orderBy: { createdAt: 'desc' },
-                        take: 5
+                        take: 15
                     }
                 }
             }
@@ -357,10 +373,17 @@ function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
         const stepWeight = Math.min(100, Math.max(0, parseInt(s.weightPercent || 0, 10) || 0));
         totalStepWeight += stepWeight;
 
+        const stepStartYmd = toYmd(s.estimatedStartDate);
         const stepYmd = toYmd(s.estimatedFinishDate);
         if (!stepYmd) {
             throw Object.assign(
                 new Error(`Tanggal target langkah "${stepLabel}" wajib diisi.`),
+                { statusCode: 400 }
+            );
+        }
+        if (stepStartYmd && stepStartYmd > stepYmd) {
+            throw Object.assign(
+                new Error(`Tanggal estimasi mulai langkah "${stepLabel}" (${stepStartYmd}) tidak boleh melebihi target selesai (${stepYmd}).`),
                 { statusCode: 400 }
             );
         }
@@ -382,10 +405,17 @@ function validateProjectHierarchy({ targetFinishDate, steps = [] }) {
                 const subWeight = Math.min(100, Math.max(0, parseInt(sub.weightPercent || 0, 10) || 0));
                 totalSubWeight += subWeight;
 
+                const subStartYmd = toYmd(sub.estimatedStartDate);
                 const subYmd = toYmd(sub.estimatedFinishDate);
                 if (!subYmd) {
                     throw Object.assign(
                         new Error(`Tanggal target sub-langkah "${subLabel}" pada langkah "${stepLabel}" wajib diisi.`),
+                        { statusCode: 400 }
+                    );
+                }
+                if (subStartYmd && subStartYmd > subYmd) {
+                    throw Object.assign(
+                        new Error(`Tanggal estimasi mulai sub-langkah "${subLabel}" (${subStartYmd}) tidak boleh melebihi target selesainya (${subYmd}).`),
                         { statusCode: 400 }
                     );
                 }
@@ -445,6 +475,7 @@ async function createProject(data, user) {
                                 title: String(sub.title).trim(),
                                 picUserId: sub.picUserId ? parseInt(sub.picUserId, 10) : null,
                                 picName: sub.picName ? String(sub.picName).trim() : null,
+                                estimatedStartDate: sub.estimatedStartDate ? new Date(sub.estimatedStartDate) : null,
                                 estimatedFinishDate: sub.estimatedFinishDate ? new Date(sub.estimatedFinishDate) : null,
                                 weightPercent: Math.min(100, Math.max(0, parseInt(sub.weightPercent || 0, 10) || 0)),
                                 progressPercent: pct,
@@ -462,6 +493,7 @@ async function createProject(data, user) {
                             // Jika ada sub langkah, PIC staff hanya untuk sub langkah saja
                             picUserId: hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null),
                             picName: hasSubSteps ? null : (s.picName ? String(s.picName).trim() : null),
+                            estimatedStartDate: s.estimatedStartDate ? new Date(s.estimatedStartDate) : null,
                             estimatedFinishDate: s.estimatedFinishDate ? new Date(s.estimatedFinishDate) : null,
                             weightPercent: Math.min(100, Math.max(0, parseInt(s.weightPercent || 0, 10) || 0)),
                             progressPercent: stepPct,
@@ -541,6 +573,9 @@ async function updateProject(projectId, data) {
                     title: String(s.title).trim(),
                     picUserId: hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null),
                     picName: hasSubSteps ? null : (s.picName ? String(s.picName).trim() : null),
+                    ...(s.estimatedStartDate !== undefined
+                        ? { estimatedStartDate: s.estimatedStartDate ? new Date(s.estimatedStartDate) : null }
+                        : {}),
                     estimatedFinishDate: s.estimatedFinishDate ? new Date(s.estimatedFinishDate) : null,
                     ...(s.weightPercent !== undefined
                         ? { weightPercent: Math.min(100, Math.max(0, parseInt(s.weightPercent, 10) || 0)) }
@@ -583,6 +618,9 @@ async function updateProject(projectId, data) {
                         title: String(sub.title).trim(),
                         picUserId: sub.picUserId ? parseInt(sub.picUserId, 10) : null,
                         picName: sub.picName ? String(sub.picName).trim() : null,
+                        ...(sub.estimatedStartDate !== undefined
+                            ? { estimatedStartDate: sub.estimatedStartDate ? new Date(sub.estimatedStartDate) : null }
+                            : {}),
                         estimatedFinishDate: sub.estimatedFinishDate ? new Date(sub.estimatedFinishDate) : null,
                         ...(sub.weightPercent !== undefined
                             ? { weightPercent: Math.min(100, Math.max(0, parseInt(sub.weightPercent, 10) || 0)) }
@@ -674,6 +712,10 @@ async function updateStepProgress(stepId, data, user) {
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? step.progressPercent, 10) || 0));
     const activityNote = data.activityNote !== undefined ? String(data.activityNote || '').trim() : step.lastActivityNote;
     const status = data.status || (progressPercent >= 100 ? 'SELESAI' : progressPercent > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI');
+    const photoUrls = Array.isArray(data.photoUrls)
+        ? data.photoUrls.filter(Boolean).map((u) => String(u).trim())
+        : (data.photoUrl ? [String(data.photoUrl).trim()] : []);
+    const photoUrl = photoUrls[0] || null;
     const week = getWeekRangeWIB();
     const periodStart = data.periodStart || week.periodStart;
     const periodEnd = data.periodEnd || week.periodEnd;
@@ -697,6 +739,8 @@ async function updateStepProgress(stepId, data, user) {
                 periodEnd,
                 progressPercent,
                 activityNote,
+                photoUrl,
+                photoUrls: photoUrls.length > 0 ? photoUrls : null,
                 status
             }
         });
@@ -724,7 +768,9 @@ async function updateStepProgress(stepId, data, user) {
         sourceKey: `STEP:${id}`,
         pillar: progressPercent >= 100 || status === 'SELESAI' ? 'COMPLETED' : 'IN_PROGRESS',
         title: `[Proyek: ${step.project?.name || '-'}] ${step.title} (${progressPercent}%)${activityNote ? ` — ${activityNote}` : ''}`,
-        progress: progressPercent
+        progress: progressPercent,
+        photoUrl,
+        photoUrls
     });
 
     return updatedStep;
@@ -749,6 +795,10 @@ async function updateSubStepProgress(subStepId, data, user) {
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? subStep.progressPercent, 10) || 0));
     const activityNote = data.activityNote !== undefined ? String(data.activityNote || '').trim() : subStep.lastActivityNote;
     const status = data.status || (progressPercent >= 100 ? 'SELESAI' : progressPercent > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI');
+    const photoUrls = Array.isArray(data.photoUrls)
+        ? data.photoUrls.filter(Boolean).map((u) => String(u).trim())
+        : (data.photoUrl ? [String(data.photoUrl).trim()] : []);
+    const photoUrl = photoUrls[0] || null;
     const week = getWeekRangeWIB();
     const periodStart = data.periodStart || week.periodStart;
     const periodEnd = data.periodEnd || week.periodEnd;
@@ -773,6 +823,8 @@ async function updateSubStepProgress(subStepId, data, user) {
                 periodEnd,
                 progressPercent,
                 activityNote,
+                photoUrl,
+                photoUrls: photoUrls.length > 0 ? photoUrls : null,
                 status
             }
         });
@@ -808,11 +860,50 @@ async function updateSubStepProgress(subStepId, data, user) {
         sourceKey: `SUBSTEP:${id}`,
         pillar: progressPercent >= 100 || status === 'SELESAI' ? 'COMPLETED' : 'IN_PROGRESS',
         title: `[Proyek: ${subStep.step?.project?.name || '-'}] ${subStep.step?.title || ''} › ${subStep.title} (${progressPercent}%)${activityNote ? ` — ${activityNote}` : ''}`,
-        progress: progressPercent
+        progress: progressPercent,
+        photoUrl,
+        photoUrls
     });
 
     return updatedSubStep;
 }
+
+async function updateEstimatedStartDate(kind, targetId, estimatedStartDate, user) {
+    const id = parseInt(targetId, 10);
+    const isSub = kind === 'subStep';
+    const item = isSub
+        ? await prisma.saranaProjectSubStep.findUnique({ where: { id } })
+        : await prisma.saranaProjectStep.findUnique({ where: { id } });
+    if (!item) {
+        throw Object.assign(new Error(isSub ? 'Sub-langkah proyek tidak ditemukan.' : 'Langkah proyek tidak ditemukan.'), { statusCode: 404 });
+    }
+
+    const kabid = isKabidSarana(user);
+    const isPic = Number(item.picUserId) === Number(user?.id);
+    if (!kabid && !isPic) {
+        throw Object.assign(new Error('Hanya PIC yang ditunjuk atau Kepala Bidang yang dapat mengatur estimasi mulai kegiatan ini.'), { statusCode: 403 });
+    }
+
+    const startYmd = toYmd(estimatedStartDate);
+    if (estimatedStartDate && !startYmd) {
+        throw Object.assign(new Error('Format tanggal estimasi mulai tidak valid.'), { statusCode: 400 });
+    }
+    const finishYmd = toYmd(item.estimatedFinishDate);
+    if (startYmd && finishYmd && startYmd > finishYmd) {
+        throw Object.assign(new Error(`Estimasi mulai (${startYmd}) tidak boleh melebihi target selesai (${finishYmd}).`), { statusCode: 400 });
+    }
+
+    const nextDate = startYmd ? new Date(startYmd) : null;
+    return isSub
+        ? prisma.saranaProjectSubStep.update({ where: { id }, data: { estimatedStartDate: nextDate } })
+        : prisma.saranaProjectStep.update({ where: { id }, data: { estimatedStartDate: nextDate } });
+}
+
+const updateStepStartDate = (stepId, estimatedStartDate, user) =>
+    updateEstimatedStartDate('step', stepId, estimatedStartDate, user);
+
+const updateSubStepStartDate = (subStepId, estimatedStartDate, user) =>
+    updateEstimatedStartDate('subStep', subStepId, estimatedStartDate, user);
 
 // ==========================================
 // 2. NON PROYEK: RUTIN & INSIDENTIL
@@ -1588,6 +1679,7 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
 
         // Gather logs/activities updated during this week
         const stepNotes = [];
+        const stepPhotos = [];
         for (const st of proj.steps) {
             if (st.logs && st.logs.length > 0) {
                 const latestLog = st.logs[0];
@@ -1595,6 +1687,24 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
                     stepNotes.push(`${st.title}: ${latestLog.activityNote} (${latestLog.progressPercent}%)`);
                 } else {
                     stepNotes.push(`${st.title} (${latestLog.progressPercent}%)`);
+                }
+                for (const lg of st.logs) {
+                    const urls = (Array.isArray(lg.photoUrls) && lg.photoUrls.length > 0)
+                        ? lg.photoUrls.filter(Boolean)
+                        : (lg.photoUrl ? [lg.photoUrl] : []);
+                    if (urls.length > 0) {
+                        const subTitle = lg.subStepId
+                            ? (st.subSteps || []).find((sub) => sub.id === lg.subStepId)?.title
+                            : '';
+                        for (const pUrl of urls) {
+                            stepPhotos.push({
+                                title: subTitle ? `${proj.name} — ${st.title} (${subTitle})` : `${proj.name} — ${st.title}`,
+                                description: lg.activityNote ? `${lg.progressPercent}% • ${lg.activityNote}` : `Progress ${lg.progressPercent}%`,
+                                by: lg.userName || '-',
+                                photoUrl: pUrl
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1613,6 +1723,7 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
             lastWeekProgress,
             thisWeekProgress,
             thisWeekActivity,
+            photos: stepPhotos,
             status: proj.status === 'SELESAI' || acc >= 100 ? 'Selesai' : 'On Progress'
         };
     });
@@ -1976,6 +2087,8 @@ module.exports = {
     deleteProject,
     updateStepProgress,
     updateSubStepProgress,
+    updateStepStartDate,
+    updateSubStepStartDate,
     listRoutineTemplates,
     createRoutineTemplate,
     updateRoutineTemplate,

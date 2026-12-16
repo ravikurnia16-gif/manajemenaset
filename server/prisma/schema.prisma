@@ -2814,6 +2814,7 @@ model SaranaProjectStep {
   title               String
   picUserId           Int?
   picName             String?
+  estimatedStartDate  DateTime?
   estimatedFinishDate DateTime?
   weightPercent       Int                    @default(0) // Bobot kontribusi (%) terhadap proyek
   progressPercent     Int                    @default(0) // 0 - 100 (auto-averaged/weighted if subSteps exist)
@@ -2836,6 +2837,7 @@ model SaranaProjectSubStep {
   title               String
   picUserId           Int?
   picName             String?
+  estimatedStartDate  DateTime?
   estimatedFinishDate DateTime?
   weightPercent       Int                    @default(0) // Bobot kontribusi (%) terhadap langkah induk
   progressPercent     Int                    @default(0) // 0 - 100
@@ -2861,6 +2863,8 @@ model SaranaProjectStepLog {
   periodEnd       String                // YYYY-MM-DD
   progressPercent Int                   @default(0)
   activityNote    String?               @db.Text
+  photoUrl        String?               @db.VarChar(500)
+  photoUrls       Json?
   status          String                @default("ON_PROGRESS")
   createdAt       DateTime              @default(now())
 

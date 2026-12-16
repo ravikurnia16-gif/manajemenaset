@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
     FolderKanban, Plus, Edit3, Trash2, CheckCircle2, User,
-    Calendar, Loader2, Save, X, ChevronDown, ChevronUp, TrendingUp, CornerDownRight
+    Calendar, Loader2, Save, X, ChevronDown, ChevronUp, TrendingUp, CornerDownRight,
+    Camera, History
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import api from '../../../lib/axios';
+import { getMediaUrl } from '../../../lib/media';
 
 const STEP_STATUS_BADGE = {
     BELUM_MULAI: { label: 'Belum Mulai', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
@@ -13,7 +15,7 @@ const STEP_STATUS_BADGE = {
     DITUNDA: { label: 'Ditunda', cls: 'bg-amber-100 text-amber-800 border-amber-200' }
 };
 
-export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
+export default function AnnualProjectsTab({ user = {}, staffList = [], setLightboxPhoto }) {
     const posLower = (user?.position || '').toLowerCase();
     const fallbackCanManage = ['SUPER_ADMIN', 'KABID_SARPRAS'].includes(user?.role) ||
         posLower.includes('kepala bidang sarana') ||
@@ -22,6 +24,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
     const [canManage, setCanManage] = useState(fallbackCanManage);
     const [loading, setLoading] = useState(true);
     const [expandedIds, setExpandedIds] = useState(new Set());
+    const [expandedLogs, setExpandedLogs] = useState({});
 
     // Project Create/Edit Modal
     const [showProjectModal, setShowProjectModal] = useState(false);
@@ -41,9 +44,15 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
     const [progressForm, setProgressForm] = useState({
         progressPercent: 0,
         status: 'ON_PROGRESS',
-        activityNote: ''
+        activityNote: '',
+        photos: []
     });
     const [savingProgress, setSavingProgress] = useState(false);
+
+    // Quick Estimasi Mulai Modal per Langkah / Sub-Langkah
+    const [startDateTarget, setStartDateTarget] = useState(null); // { type: 'step'|'subStep', item }
+    const [startDateValue, setStartDateValue] = useState('');
+    const [savingStartDate, setSavingStartDate] = useState(false);
 
     const fetchProjects = useCallback(async () => {
         setLoading(true);
@@ -85,7 +94,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
             target: '',
             targetFinishDate: '',
             status: 'ON_PROGRESS',
-            steps: [{ title: '', picUserId: '', picName: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }]
+            steps: [{ title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }]
         });
         setShowProjectModal(true);
     };
@@ -103,6 +112,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                 title: s.title || '',
                 picUserId: s.picUserId ? String(s.picUserId) : '',
                 picName: s.picName || '',
+                estimatedStartDate: s.estimatedStartDate ? dayjs(s.estimatedStartDate).format('YYYY-MM-DD') : '',
                 estimatedFinishDate: s.estimatedFinishDate ? dayjs(s.estimatedFinishDate).format('YYYY-MM-DD') : '',
                 weightPercent: s.weightPercent || 0,
                 progressPercent: s.progressPercent || 0,
@@ -112,6 +122,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                     title: sub.title || '',
                     picUserId: sub.picUserId ? String(sub.picUserId) : '',
                     picName: sub.picName || '',
+                    estimatedStartDate: sub.estimatedStartDate ? dayjs(sub.estimatedStartDate).format('YYYY-MM-DD') : '',
                     estimatedFinishDate: sub.estimatedFinishDate ? dayjs(sub.estimatedFinishDate).format('YYYY-MM-DD') : '',
                     weightPercent: sub.weightPercent || 0,
                     progressPercent: sub.progressPercent || 0,
@@ -127,7 +138,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
             ...prev,
             steps: [
                 ...prev.steps,
-                { title: '', picUserId: '', picName: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }
+                { title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }
             ]
         }));
     };
@@ -162,7 +173,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                 picName: '',
                 subSteps: [
                     ...currentSubs,
-                    { title: '', picUserId: '', picName: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI' }
+                    { title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI' }
                 ]
             };
             return { ...prev, steps: nextSteps };
@@ -217,6 +228,10 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                 setProjectFormError(`Tanggal target langkah "${stName}" wajib diisi.`);
                 return;
             }
+            if (st.estimatedStartDate && st.estimatedStartDate > st.estimatedFinishDate) {
+                setProjectFormError(`Estimasi mulai langkah "${stName}" (${st.estimatedStartDate}) tidak boleh melewati target selesai (${st.estimatedFinishDate}).`);
+                return;
+            }
             if (st.estimatedFinishDate > projDate) {
                 setProjectFormError(`Tanggal langkah "${stName}" (${st.estimatedFinishDate}) tidak boleh melebihi target selesai proyek (${projDate}).`);
                 return;
@@ -229,6 +244,10 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                     totalSubWeight += parseInt(sub.weightPercent || 0, 10) || 0;
                     if (!sub.estimatedFinishDate) {
                         setProjectFormError(`Tanggal target sub-langkah "${subName}" wajib diisi.`);
+                        return;
+                    }
+                    if (sub.estimatedStartDate && sub.estimatedStartDate > sub.estimatedFinishDate) {
+                        setProjectFormError(`Estimasi mulai sub-langkah "${subName}" (${sub.estimatedStartDate}) tidak boleh melewati target selesai (${sub.estimatedFinishDate}).`);
                         return;
                     }
                     if (sub.estimatedFinishDate > st.estimatedFinishDate) {
@@ -278,7 +297,57 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
         setProgressForm({
             progressPercent: item.progressPercent || 0,
             status: item.status || 'ON_PROGRESS',
-            activityNote: item.lastActivityNote || ''
+            activityNote: item.lastActivityNote || '',
+            photos: []
+        });
+    };
+
+    const handleProgressPercentChange = (rawVal) => {
+        if (rawVal === '' || rawVal === null || rawVal === undefined) {
+            setProgressForm((prev) => ({ ...prev, progressPercent: '' }));
+            return;
+        }
+        const num = parseInt(String(rawVal).replace(/[^\d-]/g, ''), 10);
+        if (Number.isNaN(num)) return;
+        const clamped = Math.min(100, Math.max(0, num));
+        setProgressForm((prev) => ({
+            ...prev,
+            progressPercent: clamped,
+            status: clamped >= 100 ? 'SELESAI' : clamped > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'
+        }));
+    };
+
+    const adjustProgressBy = (delta) => {
+        const cur = parseInt(progressForm.progressPercent, 10) || 0;
+        handleProgressPercentChange(cur + delta);
+    };
+
+    const handleAddProgressPhotos = (fileList) => {
+        const files = Array.from(fileList || []);
+        if (files.length === 0) return;
+        setProgressForm((prev) => {
+            const existing = Array.isArray(prev.photos) ? prev.photos : [];
+            const mapped = files.map((file) => ({
+                file,
+                previewUrl: URL.createObjectURL(file),
+                name: file.name
+            }));
+            return {
+                ...prev,
+                photos: [...existing, ...mapped].slice(0, 10)
+            };
+        });
+    };
+
+    const handleRemoveProgressPhoto = (idx) => {
+        setProgressForm((prev) => {
+            const list = Array.isArray(prev.photos) ? prev.photos : [];
+            const removed = list[idx];
+            if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+            return {
+                ...prev,
+                photos: list.filter((_, i) => i !== idx)
+            };
         });
     };
 
@@ -290,7 +359,17 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
             const endpoint = updatingTarget.type === 'subStep'
                 ? `/weekly-sarana/sub-steps/${updatingTarget.item.id}/progress`
                 : `/weekly-sarana/steps/${updatingTarget.item.id}/progress`;
-            await api.put(endpoint, progressForm);
+            const pct = Math.min(100, Math.max(0, parseInt(progressForm.progressPercent, 10) || 0));
+            const fd = new FormData();
+            fd.append('progressPercent', String(pct));
+            fd.append('status', progressForm.status);
+            fd.append('activityNote', progressForm.activityNote || '');
+            for (const ph of (progressForm.photos || [])) {
+                if (ph?.file) fd.append('photos', ph.file);
+            }
+            await api.put(endpoint, fd, {
+                headers: { 'Content-Type': 'multipart/form-data' }
+            });
             setUpdatingTarget(null);
             await fetchProjects();
         } catch (err) {
@@ -299,6 +378,112 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
             setSavingProgress(false);
         }
     };
+
+    const openStartDateModal = (type, item) => {
+        setStartDateTarget({ type, item });
+        setStartDateValue(item.estimatedStartDate ? dayjs(item.estimatedStartDate).format('YYYY-MM-DD') : '');
+    };
+
+    const handleSaveStartDate = async (e) => {
+        e.preventDefault();
+        if (!startDateTarget || savingStartDate) return;
+        setSavingStartDate(true);
+        try {
+            const endpoint = startDateTarget.type === 'subStep'
+                ? `/weekly-sarana/sub-steps/${startDateTarget.item.id}/start-date`
+                : `/weekly-sarana/steps/${startDateTarget.item.id}/start-date`;
+            await api.put(endpoint, { estimatedStartDate: startDateValue || null });
+            setStartDateTarget(null);
+            await fetchProjects();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan estimasi mulai kegiatan.');
+        } finally {
+            setSavingStartDate(false);
+        }
+    };
+
+    const openPhotoLightbox = (photoPath) => {
+        const fullUrl = getMediaUrl(photoPath);
+        if (!fullUrl) return;
+        if (setLightboxPhoto) setLightboxPhoto(fullUrl);
+        else window.open(fullUrl, '_blank', 'noopener,noreferrer');
+    };
+
+    const renderLogHistory = (logs = [], logKey, compact = false) => {
+        if (!Array.isArray(logs) || logs.length === 0) return null;
+        const isAllShown = Boolean(expandedLogs[logKey]);
+        const visibleLogs = isAllShown ? logs : logs.slice(0, 2);
+        return (
+            <div className={`mt-2 space-y-1.5 ${compact ? 'pl-5' : ''}`}>
+                <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center gap-1">
+                        <History size={11} className="text-blue-500" />
+                        Riwayat Update Harian ({logs.length})
+                    </span>
+                    {logs.length > 2 && (
+                        <button
+                            type="button"
+                            onClick={() => setExpandedLogs((prev) => ({ ...prev, [logKey]: !prev[logKey] }))}
+                            className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                        >
+                            {isAllShown ? 'Tutup Sebagian' : `Lihat Semua (${logs.length})`}
+                        </button>
+                    )}
+                </div>
+                <div className="space-y-1">
+                    {visibleLogs.map((lg) => {
+                        const logPhotos = (Array.isArray(lg.photoUrls) && lg.photoUrls.length > 0)
+                            ? lg.photoUrls.filter(Boolean)
+                            : (lg.photoUrl ? [lg.photoUrl] : []);
+                        return (
+                            <div key={lg.id} className="bg-slate-50/90 border border-slate-200/70 rounded-lg px-2.5 py-1.5 text-[11px] space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                                    <span className="font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.2 rounded-full">
+                                        {lg.progressPercent}%
+                                    </span>
+                                    <span className="font-semibold text-slate-700">{lg.userName || 'Staff'}</span>
+                                    <span>• {lg.createdAt ? dayjs(lg.createdAt).format('DD MMM YYYY HH:mm') : '-'}</span>
+                                </div>
+                                {lg.activityNote && (
+                                    <p className="text-slate-700 leading-snug break-words">{lg.activityNote}</p>
+                                )}
+                                {logPhotos.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                        {logPhotos.map((pUrl, pIdx) => (
+                                            <button
+                                                key={`${lg.id}-ph-${pIdx}`}
+                                                type="button"
+                                                onClick={() => openPhotoLightbox(pUrl)}
+                                                className="shrink-0 group relative rounded-md overflow-hidden border border-slate-200 hover:border-blue-400 cursor-pointer"
+                                                title={`Lihat foto bukti ${pIdx + 1}`}
+                                            >
+                                                <img
+                                                    src={getMediaUrl(pUrl)}
+                                                    alt={`Foto progress ${pIdx + 1}`}
+                                                    className="w-12 h-12 object-cover group-hover:scale-105 transition-transform"
+                                                />
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+        );
+    };
+
+    const totalStepWeight = (projectForm.steps || []).reduce((acc, s) => acc + (parseInt(s.weightPercent, 10) || 0), 0);
+    const totalStepWeightBadge = (
+        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+            totalStepWeight === 100
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-rose-50 text-rose-700 border-rose-200'
+        }`}>
+            Total Bobot Langkah: {totalStepWeight}% / 100%
+        </span>
+    );
 
     return (
         <div className="space-y-4">
@@ -479,6 +664,10 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                                         </span>
                                                                     )}
                                                                     <span className="flex items-center gap-1">
+                                                                        <Calendar size={11} className="text-emerald-600" />
+                                                                        Estimasi Mulai: <b>{step.estimatedStartDate ? dayjs(step.estimatedStartDate).format('DD MMM YYYY') : '-'}</b>
+                                                                    </span>
+                                                                    <span className="flex items-center gap-1">
                                                                         <Calendar size={11} className="text-amber-500" />
                                                                         Perkiraan Selesai: <b>{step.estimatedFinishDate ? dayjs(step.estimatedFinishDate).format('DD MMM YYYY') : '-'}</b>
                                                                     </span>
@@ -488,16 +677,32 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                                         <b>Catatan Pekan Ini:</b> {step.lastActivityNote}
                                                                     </p>
                                                                 )}
+                                                                {!hasSubSteps && renderLogHistory(
+                                                                    (step.logs || []).filter((lg) => !lg.subStepId),
+                                                                    `step-${step.id}`
+                                                                )}
                                                             </div>
 
-                                                            {canUpdateThisStep && (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => openProgressModal('step', step)}
-                                                                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer shrink-0"
-                                                                >
-                                                                    <CheckCircle2 size={14} /> Update Progress
-                                                                </button>
+                                                            {(canUpdateThisStep || canManage) && (
+                                                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => openStartDateModal('step', step)}
+                                                                        className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                                                                        title="Atur tanggal estimasi mulai kegiatan langkah ini"
+                                                                    >
+                                                                        <Calendar size={14} /> Estimasi Mulai
+                                                                    </button>
+                                                                    {canUpdateThisStep && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => openProgressModal('step', step)}
+                                                                            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer shrink-0"
+                                                                        >
+                                                                            <CheckCircle2 size={14} /> Update Progress
+                                                                        </button>
+                                                                    )}
+                                                                </div>
                                                             )}
                                                         </div>
 
@@ -529,6 +734,10 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                                                         PIC: <b className="text-slate-700">{sub.picName || 'Belum ditentukan'}</b>
                                                                                     </span>
                                                                                     <span className="flex items-center gap-1">
+                                                                                        <Calendar size={11} className="text-emerald-600" />
+                                                                                        Estimasi Mulai: <b>{sub.estimatedStartDate ? dayjs(sub.estimatedStartDate).format('DD MMM YYYY') : '-'}</b>
+                                                                                    </span>
+                                                                                    <span className="flex items-center gap-1">
                                                                                         <Calendar size={11} className="text-amber-500" />
                                                                                         Perkiraan Selesai: <b>{sub.estimatedFinishDate ? dayjs(sub.estimatedFinishDate).format('DD MMM YYYY') : '-'}</b>
                                                                                     </span>
@@ -538,16 +747,27 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                                                         <b>Catatan Pekan Ini:</b> {sub.lastActivityNote}
                                                                                     </p>
                                                                                 )}
+                                                                                {renderLogHistory(sub.logs || [], `sub-${sub.id}`, true)}
                                                                             </div>
 
                                                                             {canUpdateSub && (
-                                                                                <button
-                                                                                    type="button"
-                                                                                    onClick={() => openProgressModal('subStep', sub)}
-                                                                                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0"
-                                                                                >
-                                                                                    <CheckCircle2 size={13} /> Update Progress
-                                                                                </button>
+                                                                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => openStartDateModal('subStep', sub)}
+                                                                                        className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                                                                                        title="Atur tanggal estimasi mulai sub-langkah ini"
+                                                                                    >
+                                                                                        <Calendar size={13} /> Estimasi Mulai
+                                                                                    </button>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => openProgressModal('subStep', sub)}
+                                                                                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0"
+                                                                                    >
+                                                                                        <CheckCircle2 size={13} /> Update Progress
+                                                                                    </button>
+                                                                                </div>
                                                                             )}
                                                                         </div>
                                                                     );
@@ -632,28 +852,8 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                             {/* Steps & Sub-Steps */}
                             <div className="space-y-2.5 pt-2 border-t border-slate-100">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2">
-                                        <label className="text-xs font-bold text-slate-700 uppercase">Langkah Pekerjaan &amp; Sub-Langkah</label>
-                                        {(() => {
-                                            const totalStepWeight = projectForm.steps.reduce((acc, s) => acc + (parseInt(s.weightPercent, 10) || 0), 0);
-                                            return (
-                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                                    totalStepWeight === 100
-                                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                                        : 'bg-rose-50 text-rose-700 border-rose-200'
-                                                }`}>
-                                                    Total Bobot Langkah: {totalStepWeight}% / 100%
-                                                </span>
-                                            );
-                                        })()}
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={handleAddStepRow}
-                                        className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
-                                    >
-                                        <Plus size={13} /> Tambah Langkah
-                                    </button>
+                                    <label className="text-xs font-bold text-slate-700 uppercase">Langkah Pekerjaan &amp; Sub-Langkah</label>
+                                    {totalStepWeightBadge}
                                 </div>
 
                                 {projectForm.steps.map((st, idx) => {
@@ -684,14 +884,6 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                 </div>
                                                 <button
                                                     type="button"
-                                                    onClick={() => handleAddSubStepRow(idx)}
-                                                    className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
-                                                    title="Tambah Sub-Langkah di bawah langkah ini"
-                                                >
-                                                    <Plus size={12} /> Sub-Langkah
-                                                </button>
-                                                <button
-                                                    type="button"
                                                     onClick={() => handleRemoveStepRow(idx)}
                                                     className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
                                                 >
@@ -699,7 +891,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                 </button>
                                             </div>
 
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                                                 {hasSubSteps ? (
                                                     <div className="px-3 py-1.5 bg-indigo-50/70 border border-indigo-200 rounded-lg text-[11px] font-semibold text-indigo-700 flex items-center">
                                                         PIC Staff diatur di Sub-Langkah ({subSteps.length})
@@ -719,6 +911,22 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                     </select>
                                                 )}
                                                 <div>
+                                                    <label className="block text-[10px] font-bold text-emerald-700 uppercase mb-0.5">Estimasi Mulai</label>
+                                                    <input
+                                                        type="date"
+                                                        max={st.estimatedFinishDate || projectForm.targetFinishDate || undefined}
+                                                        value={st.estimatedStartDate || ''}
+                                                        onChange={(e) => handleStepFieldChange(idx, 'estimatedStartDate', e.target.value)}
+                                                        title="Estimasi Mulai Kegiatan Langkah"
+                                                        className={`w-full px-3 py-1.5 bg-white border rounded-lg text-xs outline-none ${
+                                                            st.estimatedStartDate && st.estimatedFinishDate && st.estimatedStartDate > st.estimatedFinishDate
+                                                                ? 'border-rose-400 bg-rose-50 text-rose-700'
+                                                                : 'border-slate-200'
+                                                        }`}
+                                                    />
+                                                </div>
+                                                <div>
+                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Target Selesai *</label>
                                                     <input
                                                         type="date"
                                                         required
@@ -790,7 +998,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                                     <Trash2 size={13} />
                                                                 </button>
                                                             </div>
-                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-5">
+                                                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pl-5">
                                                                 <select
                                                                     value={sub.picUserId}
                                                                     onChange={(e) => handleSubStepFieldChange(idx, sIdx, 'picUserId', e.target.value)}
@@ -804,6 +1012,22 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                                     ))}
                                                                 </select>
                                                                 <div>
+                                                                    <label className="block text-[10px] font-bold text-emerald-700 uppercase mb-0.5">Estimasi Mulai</label>
+                                                                    <input
+                                                                        type="date"
+                                                                        max={sub.estimatedFinishDate || st.estimatedFinishDate || projectForm.targetFinishDate || undefined}
+                                                                        value={sub.estimatedStartDate || ''}
+                                                                        onChange={(e) => handleSubStepFieldChange(idx, sIdx, 'estimatedStartDate', e.target.value)}
+                                                                        title="Estimasi Mulai Sub-Langkah"
+                                                                        className={`w-full px-2.5 py-1 bg-slate-50 border rounded-lg text-xs outline-none ${
+                                                                            sub.estimatedStartDate && sub.estimatedFinishDate && sub.estimatedStartDate > sub.estimatedFinishDate
+                                                                                ? 'border-rose-400 bg-rose-50 text-rose-700'
+                                                                                : 'border-slate-200'
+                                                                        }`}
+                                                                    />
+                                                                </div>
+                                                                <div>
+                                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase mb-0.5">Target Selesai *</label>
                                                                     <input
                                                                         type="date"
                                                                         required
@@ -828,9 +1052,33 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                                                     ))}
                                                 </div>
                                             )}
+
+                                            {/* Tombol Tambah Sub-Langkah di bagian bawah langkah */}
+                                            <div className={`flex justify-start ${hasSubSteps ? 'pl-4' : ''}`}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleAddSubStepRow(idx)}
+                                                    className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                    title="Tambah Sub-Langkah di bawah langkah ini"
+                                                >
+                                                    <Plus size={12} /> Tambah Sub-Langkah
+                                                </button>
+                                            </div>
                                         </div>
                                     );
                                 })}
+
+                                {/* Tombol Tambah Langkah di bagian bawah daftar langkah */}
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                    {totalStepWeightBadge}
+                                    <button
+                                        type="button"
+                                        onClick={handleAddStepRow}
+                                        className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                    >
+                                        <Plus size={13} /> Tambah Langkah
+                                    </button>
+                                </div>
                             </div>
 
                             {projectFormError && (
@@ -861,11 +1109,69 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                 </div>
             )}
 
+            {/* Modal Quick Estimasi Mulai Kegiatan Langkah / Sub-Langkah */}
+            {startDateTarget && (
+                <div className="fixed inset-0 z-[85] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-sm overflow-hidden">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <div>
+                                <h3 className="text-sm sm:text-base font-extrabold text-slate-800">
+                                    Atur Estimasi Mulai Kegiatan
+                                </h3>
+                                <p className="text-xs text-slate-500 mt-0.5">{startDateTarget.item.title}</p>
+                            </div>
+                            <button type="button" onClick={() => setStartDateTarget(null)} className="p-1.5 text-slate-400 hover:text-slate-700">
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSaveStartDate} className="p-5 space-y-4">
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1.5">
+                                    Tanggal Estimasi Mulai
+                                </label>
+                                <input
+                                    type="date"
+                                    required
+                                    max={startDateTarget.item.estimatedFinishDate ? dayjs(startDateTarget.item.estimatedFinishDate).format('YYYY-MM-DD') : undefined}
+                                    value={startDateValue}
+                                    onChange={(e) => setStartDateValue(e.target.value)}
+                                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold outline-none focus:ring-2 focus:ring-emerald-500"
+                                />
+                                {startDateTarget.item.estimatedFinishDate && (
+                                    <p className="text-[11px] text-slate-500 mt-1.5">
+                                        Target selesai langkah ini: <b>{dayjs(startDateTarget.item.estimatedFinishDate).format('DD MMM YYYY')}</b>
+                                    </p>
+                                )}
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                                <button
+                                    type="button"
+                                    onClick={() => setStartDateTarget(null)}
+                                    className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingStartDate}
+                                    className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                >
+                                    {savingStartDate ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                    <span>Simpan Tanggal</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
             {/* Modal Update Progress Langkah / Sub-Langkah (PIC) */}
             {updatingTarget && (
-                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
-                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden my-auto">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
                             <div>
                                 <h3 className="text-base font-extrabold text-slate-800">
                                     {updatingTarget.type === 'subStep' ? 'Update Progress Sub-Langkah' : 'Update Progress Langkah'}
@@ -877,32 +1183,53 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                             </button>
                         </div>
 
-                        <form onSubmit={handleSaveProgress} className="p-5 space-y-4">
+                        <form onSubmit={handleSaveProgress} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
                             <div>
-                                <div className="flex justify-between text-xs font-bold text-slate-700 mb-1.5">
-                                    <span>Progress (%)</span>
-                                    <span className="text-blue-600 font-black">{progressForm.progressPercent}%</span>
+                                <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-700 mb-2">
+                                    <span>Progress (%) — bisa ketik atau geser per 1%</span>
+                                    <div className="flex items-center gap-1">
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            max="100"
+                                            step="1"
+                                            value={progressForm.progressPercent}
+                                            onChange={(e) => handleProgressPercentChange(e.target.value)}
+                                            onBlur={() => {
+                                                if (progressForm.progressPercent === '') handleProgressPercentChange(0);
+                                            }}
+                                            className="w-16 px-2 py-1 text-center text-xs font-black text-blue-700 bg-blue-50 border border-blue-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500"
+                                        />
+                                        <span className="text-blue-700 font-black">%</span>
+                                    </div>
                                 </div>
                                 <input
                                     type="range"
                                     min="0"
                                     max="100"
-                                    step="5"
-                                    value={progressForm.progressPercent}
-                                    onChange={(e) => {
-                                        const val = parseInt(e.target.value, 10);
-                                        setProgressForm((prev) => ({
-                                            ...prev,
-                                            progressPercent: val,
-                                            status: val >= 100 ? 'SELESAI' : val > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'
-                                        }));
-                                    }}
-                                    className="w-full accent-blue-600"
+                                    step="1"
+                                    value={parseInt(progressForm.progressPercent, 10) || 0}
+                                    onChange={(e) => handleProgressPercentChange(e.target.value)}
+                                    className="w-full accent-blue-600 cursor-pointer"
                                 />
-                                <div className="flex justify-between text-[10px] text-slate-400 mt-1">
-                                    <span>0%</span>
-                                    <span>50%</span>
-                                    <span>100%</span>
+                                <div className="flex items-center justify-between gap-1 mt-1.5">
+                                    <div className="flex items-center gap-1 text-[10px] text-slate-400">
+                                        <span>0%</span>
+                                        <span>• 50% •</span>
+                                        <span>100%</span>
+                                    </div>
+                                    <div className="flex items-center gap-1">
+                                        {[-5, -1, 1, 2, 5].map((delta) => (
+                                            <button
+                                                key={delta}
+                                                type="button"
+                                                onClick={() => adjustProgressBy(delta)}
+                                                className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-[10px] font-bold text-slate-700 cursor-pointer"
+                                            >
+                                                {delta > 0 ? `+${delta}%` : `${delta}%`}
+                                            </button>
+                                        ))}
+                                    </div>
                                 </div>
                             </div>
 
@@ -921,15 +1248,70 @@ export default function AnnualProjectsTab({ user = {}, staffList = [] }) {
                             </div>
 
                             <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Kegiatan Pekan Ini</label>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Kegiatan / Progress Harian</label>
                                 <textarea
                                     rows={3}
                                     required
                                     value={progressForm.activityNote}
                                     onChange={(e) => setProgressForm({ ...progressForm, activityNote: e.target.value })}
-                                    placeholder="Jelaskan progress atau kegiatan yang sudah dikerjakan pekan ini..."
+                                    placeholder="Jelaskan progress atau kegiatan yang sudah dikerjakan hari ini..."
                                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500"
                                 />
+                            </div>
+
+                            <div>
+                                <div className="flex items-center justify-between mb-1">
+                                    <label className="block text-xs font-bold text-slate-600 uppercase">
+                                        Lampiran Foto Harian (Opsional, Maks. 10)
+                                    </label>
+                                    {(progressForm.photos || []).length > 0 && (
+                                        <span className="text-[11px] font-bold text-blue-600">
+                                            {progressForm.photos.length} foto dipilih
+                                        </span>
+                                    )}
+                                </div>
+                                <label className="border-2 border-dashed border-slate-300 rounded-xl p-3 flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50 text-xs font-bold text-slate-600">
+                                    <Camera size={16} />
+                                    <span className="truncate">
+                                        {(progressForm.photos || []).length > 0
+                                            ? 'Tambah Foto Lainnya (Bisa pilih beberapa sekaligus)'
+                                            : 'Pilih / Ambil Beberapa Foto Progress Hari Ini'}
+                                    </span>
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        className="hidden"
+                                        onChange={(e) => {
+                                            handleAddProgressPhotos(e.target.files);
+                                            e.target.value = '';
+                                        }}
+                                    />
+                                </label>
+                                {(progressForm.photos || []).length > 0 && (
+                                    <div className="mt-2.5 grid grid-cols-3 sm:grid-cols-4 gap-2">
+                                        {progressForm.photos.map((ph, idx) => (
+                                            <div key={`${ph.name}-${idx}`} className="relative group">
+                                                <img
+                                                    src={ph.previewUrl}
+                                                    alt={`Preview ${idx + 1}`}
+                                                    className="w-full h-20 rounded-xl object-cover border border-slate-200"
+                                                />
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRemoveProgressPhoto(idx)}
+                                                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow cursor-pointer"
+                                                    title="Hapus foto ini"
+                                                >
+                                                    <X size={11} />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                                <p className="text-[10px] text-slate-400 mt-1.5">
+                                    Bisa melampirkan lebih dari 1 foto. Tersimpan pada riwayat harian proyek, Laporan Harian staf, dan lampiran laporan pekanan.
+                                </p>
                             </div>
 
                             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
