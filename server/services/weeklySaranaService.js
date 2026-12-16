@@ -1116,7 +1116,7 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
     };
     const todayYmd = range.nowWib.format('YYYY-MM-DD');
 
-    const [rawRoutines, incidentals, obstacles, routineTemplates, nextWeekPlans] = await Promise.all([
+    const [rawRoutines, incidentals, obstacles, routineTemplates, nextWeekPlans, decisionsNeeded] = await Promise.all([
         prisma.saranaRoutineActivity.findMany({
             where: routineWhere,
             include: { template: { select: { id: true, title: true, metricTarget: true, approvalStatus: true } } },
@@ -1132,6 +1132,10 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
         }),
         listRoutineTemplates(user),
         prisma.saranaNextWeekPlan.findMany({
+            where,
+            orderBy: [{ createdAt: 'desc' }]
+        }),
+        prisma.saranaDecisionNeeded.findMany({
             where,
             orderBy: [{ createdAt: 'desc' }]
         })
@@ -1153,7 +1157,8 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
         incidentals,
         obstacles,
         routineTemplates,
-        nextWeekPlans
+        nextWeekPlans,
+        decisionsNeeded
     };
 }
 
@@ -1524,12 +1529,62 @@ async function deleteObstacle(id, user) {
     return { deleted: true };
 }
 
+async function createDecisionNeeded(data, user) {
+    const range = getWeekRangeWIB();
+    if (!data.decisionTopic || !String(data.decisionTopic).trim()) {
+        throw Object.assign(new Error('Hal yang perlu diputuskan wajib diisi.'), { statusCode: 400 });
+    }
+    return prisma.saranaDecisionNeeded.create({
+        data: {
+            decisionTopic: String(data.decisionTopic).trim(),
+            reason: data.reason ? String(data.reason).trim() : '',
+            recommendation: data.recommendation ? String(data.recommendation).trim() : '',
+            impactIfUndecided: data.impactIfUndecided ? String(data.impactIfUndecided).trim() : '',
+            status: data.status || 'OPEN',
+            periodStart: data.periodStart || range.periodStart,
+            periodEnd: data.periodEnd || range.periodEnd,
+            createdById: user?.id || null,
+            createdByName: user?.name || user?.username || null
+        }
+    });
+}
+
+async function updateDecisionNeeded(id, data, user) {
+    const decId = parseInt(id, 10);
+    const existing = await prisma.saranaDecisionNeeded.findUnique({ where: { id: decId } });
+    if (!existing) throw Object.assign(new Error('Data keputusan tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat mengubah data yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    return prisma.saranaDecisionNeeded.update({
+        where: { id: decId },
+        data: {
+            ...(data.decisionTopic !== undefined ? { decisionTopic: String(data.decisionTopic).trim() } : {}),
+            ...(data.reason !== undefined ? { reason: String(data.reason || '').trim() } : {}),
+            ...(data.recommendation !== undefined ? { recommendation: String(data.recommendation || '').trim() } : {}),
+            ...(data.impactIfUndecided !== undefined ? { impactIfUndecided: String(data.impactIfUndecided || '').trim() } : {}),
+            ...(data.status !== undefined ? { status: data.status } : {})
+        }
+    });
+}
+
+async function deleteDecisionNeeded(id, user) {
+    const decId = parseInt(id, 10);
+    const existing = await prisma.saranaDecisionNeeded.findUnique({ where: { id: decId } });
+    if (!existing) throw Object.assign(new Error('Data keputusan tidak ditemukan.'), { statusCode: 404 });
+    if (!isKabidSarana(user) && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat menghapus data yang Anda input sendiri.'), { statusCode: 403 });
+    }
+    await prisma.saranaDecisionNeeded.delete({ where: { id: decId } });
+    return { deleted: true };
+}
+
 // ==========================================
 // 3. STATUS PEKANAN USER (BANNER JUMAT 10:00)
 // ==========================================
 
 async function hasUserSubmittedWeeklyUpdate(userId, periodStart, periodEnd) {
-    const [routineCount, incidentalCount, obstacleCount, stepLogCount] = await Promise.all([
+    const [routineCount, incidentalCount, obstacleCount, decisionCount, stepLogCount] = await Promise.all([
         prisma.saranaRoutineActivity.count({
             where: { createdById: userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
         }),
@@ -1539,11 +1594,14 @@ async function hasUserSubmittedWeeklyUpdate(userId, periodStart, periodEnd) {
         prisma.saranaWeeklyObstacle.count({
             where: { createdById: userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
         }),
+        prisma.saranaDecisionNeeded.count({
+            where: { createdById: userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
+        }),
         prisma.saranaProjectStepLog.count({
             where: { userId, periodStart: { lte: periodEnd }, periodEnd: { gte: periodStart } }
         })
     ]);
-    return (routineCount + incidentalCount + obstacleCount + stepLogCount) > 0;
+    return (routineCount + incidentalCount + obstacleCount + decisionCount + stepLogCount) > 0;
 }
 
 async function getMyWeeklyStatus(user) {
@@ -1580,8 +1638,10 @@ async function getMyWeeklyStatus(user) {
 const SOURCE_LABELS = {
     TIKET_UNIT: 'Tiket Unit',
     KEPALA_BIDANG: 'Kepala Bidang',
-    PENGURUS: 'Pengurus',
+    PENGURUS: 'Pengurus Yayasan',
     KEJADIAN_LAPANGAN: 'Kejadian Lapangan',
+    PERBAIKAN_DARURAT: 'Perbaikan Darurat',
+    PERMINTAAN_UNIT: 'Permintaan Unit',
     LAINNYA: 'Lainnya'
 };
 
@@ -1807,20 +1867,24 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
         });
     }
 
-    const incidentalActivitiesJson = incidentals.map((inc) => ({
-        incidentalId: inc.id,
-        jobName: `${SOURCE_LABELS[inc.requestSource] || inc.requestSource} (${inc.priority})`,
-        description: inc.notes ? `${inc.summary} (Catatan: ${inc.notes})` : inc.summary,
-        status: inc.status === 'SELESAI'
-            ? 'Selesai'
-            : inc.status === 'MENUNGGU_KEPUTUSAN'
-                ? 'Menunggu Keputusan'
-                : inc.status === 'DIPROSES'
-                    ? `On Progress (${inc.progressPercent || 0}%)`
-                    : 'Baru',
-        photoUrl: inc.photoUrl || null,
-        by: inc.createdByName || '-'
-    }));
+    const incidentalActivitiesJson = incidentals.map((inc) => {
+        const categoryLabel = SOURCE_LABELS[inc.requestSource] || inc.requestSource || 'Kejadian Lapangan';
+        const baseSummary = inc.notes ? `${inc.summary} (Catatan: ${inc.notes})` : inc.summary;
+        return {
+            incidentalId: inc.id,
+            jobName: categoryLabel,
+            description: inc.priority ? `[${inc.priority}] ${baseSummary}` : baseSummary,
+            status: inc.status === 'SELESAI'
+                ? 'Selesai'
+                : inc.status === 'MENUNGGU_KEPUTUSAN'
+                    ? 'Menunggu Keputusan'
+                    : inc.status === 'DIPROSES'
+                        ? `On Progress (${inc.progressPercent || 0}%)`
+                        : 'Baru',
+            photoUrl: inc.photoUrl || null,
+            by: inc.createdByName || '-'
+        };
+    });
 
     // Rencana Kerja Pekan Depan:
     // 1. Proyek -> ambil sub-langkah / langkah yang belum selesai (< 100%)
@@ -1879,15 +1943,29 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
         });
     }
 
-    // Hal yang Perlu Keputusan -> otomatis tarik insidentil berstatus MENUNGGU_KEPUTUSAN
-    const decisionsNeededJson = incidentals
-        .filter((inc) => inc.status === 'MENUNGGU_KEPUTUSAN')
-        .map((inc) => ({
-            decisionTopic: inc.summary,
-            reason: `Permintaan dari ${SOURCE_LABELS[inc.requestSource] || inc.requestSource} (Prioritas: ${inc.priority})`,
-            recommendation: '-',
-            impactIfUndecided: '-'
-        }));
+    // Hal yang Perlu Keputusan -> tarik dari SaranaDecisionNeeded + insidentil berstatus MENUNGGU_KEPUTUSAN
+    const customDecisions = await prisma.saranaDecisionNeeded.findMany({
+        where: { periodStart: { lte: pEnd }, periodEnd: { gte: pStart } },
+        orderBy: [{ createdAt: 'asc' }]
+    });
+    const decisionsNeededJson = customDecisions.map((d) => ({
+        decisionId: d.id,
+        decisionTopic: d.decisionTopic,
+        reason: d.reason || '-',
+        recommendation: d.recommendation || '-',
+        impactIfUndecided: d.impactIfUndecided || '-'
+    }));
+    const existingTopics = new Set(decisionsNeededJson.map((d) => String(d.decisionTopic).toLowerCase().trim()));
+    for (const inc of incidentals.filter((i) => i.status === 'MENUNGGU_KEPUTUSAN')) {
+        if (!existingTopics.has(String(inc.summary).toLowerCase().trim())) {
+            decisionsNeededJson.push({
+                decisionTopic: inc.summary,
+                reason: `Permintaan dari ${SOURCE_LABELS[inc.requestSource] || inc.requestSource} (Prioritas: ${inc.priority})`,
+                recommendation: '-',
+                impactIfUndecided: '-'
+            });
+        }
+    }
 
     let obstaclesJson = weeklyObstacles.map((o) => ({
         obstacleId: o.id,
@@ -2104,6 +2182,9 @@ module.exports = {
     createObstacle,
     updateObstacle,
     deleteObstacle,
+    createDecisionNeeded,
+    updateDecisionNeeded,
+    deleteDecisionNeeded,
     createNextWeekPlan,
     updateNextWeekPlan,
     deleteNextWeekPlan,

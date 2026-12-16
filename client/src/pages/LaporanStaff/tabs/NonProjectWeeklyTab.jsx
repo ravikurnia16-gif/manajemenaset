@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
     ClipboardList, Zap, Plus, Trash2, Edit3, Camera, Loader2,
     CheckCircle2, AlertTriangle, Calendar, Save, X, Image as ImageIcon,
-    Sparkles, ShieldCheck, Check, XCircle, History, ChevronDown, ChevronUp
+    Sparkles, ShieldCheck, Check, XCircle, History, ChevronDown, ChevronUp, HelpCircle
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
@@ -29,10 +29,12 @@ const METRIC_TYPES = [
 ];
 
 const REQUEST_SOURCES = [
-    { value: 'TIKET_UNIT', label: 'Tiket Laporan Unit' },
     { value: 'KEPALA_BIDANG', label: 'Kepala Bidang' },
+    { value: 'TIKET_UNIT', label: 'Tiket Unit' },
     { value: 'PENGURUS', label: 'Pengurus Yayasan' },
     { value: 'KEJADIAN_LAPANGAN', label: 'Kejadian Lapangan' },
+    { value: 'PERBAIKAN_DARURAT', label: 'Perbaikan Darurat' },
+    { value: 'PERMINTAAN_UNIT', label: 'Permintaan Unit' },
     { value: 'LAINNYA', label: 'Lainnya' }
 ];
 
@@ -73,6 +75,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const [routines, setRoutines] = useState([]);
     const [incidentals, setIncidentals] = useState([]);
     const [obstacles, setObstacles] = useState([]);
+    const [decisionsNeeded, setDecisionsNeeded] = useState([]);
     const [nextWeekPlans, setNextWeekPlans] = useState([]);
     const [routineTemplates, setRoutineTemplates] = useState([]);
     const [expandedRoutineLogs, setExpandedRoutineLogs] = useState({});
@@ -113,6 +116,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const [editingIncidental, setEditingIncidental] = useState(null);
     const [incidentalForm, setIncidentalForm] = useState({
         requestSource: 'KEJADIAN_LAPANGAN',
+        customRequestSource: '',
         summary: '',
         priority: 'PENTING',
         status: 'BARU',
@@ -135,6 +139,18 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     });
     const [savingObstacle, setSavingObstacle] = useState(false);
 
+    // Decision Needed Modal
+    const [showDecisionModal, setShowDecisionModal] = useState(false);
+    const [editingDecision, setEditingDecision] = useState(null);
+    const [decisionForm, setDecisionForm] = useState({
+        decisionTopic: '',
+        reason: '',
+        recommendation: '',
+        impactIfUndecided: '',
+        status: 'OPEN'
+    });
+    const [savingDecision, setSavingDecision] = useState(false);
+
     // Next Week Plan Modal
     const [showNextWeekModal, setShowNextWeekModal] = useState(false);
     const [editingNextWeekPlan, setEditingNextWeekPlan] = useState(null);
@@ -155,6 +171,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
             setRoutines(res.data?.routines || []);
             setIncidentals(res.data?.incidentals || []);
             setObstacles(res.data?.obstacles || []);
+            setDecisionsNeeded(res.data?.decisionsNeeded || []);
             setNextWeekPlans(res.data?.nextWeekPlans || []);
             setRoutineTemplates(res.data?.routineTemplates || []);
         } catch (err) {
@@ -227,6 +244,61 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
             await fetchActivities();
         } catch (err) {
             alert(err.response?.data?.error || 'Gagal menghapus rencana pekan depan.');
+        }
+    };
+
+    // --- Decision Needed Handlers ---
+    const openCreateDecision = () => {
+        setEditingDecision(null);
+        setDecisionForm({
+            decisionTopic: '',
+            reason: '',
+            recommendation: '',
+            impactIfUndecided: '',
+            status: 'OPEN'
+        });
+        setShowDecisionModal(true);
+    };
+
+    const openEditDecision = (dec) => {
+        setEditingDecision(dec);
+        setDecisionForm({
+            decisionTopic: dec.decisionTopic || '',
+            reason: dec.reason || '',
+            recommendation: dec.recommendation || '',
+            impactIfUndecided: dec.impactIfUndecided || '',
+            status: dec.status || 'OPEN'
+        });
+        setShowDecisionModal(true);
+    };
+
+    const handleSaveDecision = async (e) => {
+        e.preventDefault();
+        if (savingDecision) return;
+        setSavingDecision(true);
+        try {
+            const payload = { ...decisionForm, periodStart, periodEnd };
+            if (editingDecision) {
+                await api.put(`/weekly-sarana/decisions-needed/${editingDecision.id}`, payload);
+            } else {
+                await api.post('/weekly-sarana/decisions-needed', payload);
+            }
+            setShowDecisionModal(false);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan hal yang perlu keputusan.');
+        } finally {
+            setSavingDecision(false);
+        }
+    };
+
+    const handleDeleteDecision = async (id) => {
+        if (!window.confirm('Hapus data hal yang perlu keputusan ini?')) return;
+        try {
+            await api.delete(`/weekly-sarana/decisions-needed/${id}`);
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menghapus data keputusan.');
         }
     };
 
@@ -416,6 +488,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
         setEditingIncidental(null);
         setIncidentalForm({
             requestSource: 'KEJADIAN_LAPANGAN',
+            customRequestSource: '',
             summary: '',
             priority: 'PENTING',
             status: 'BARU',
@@ -429,8 +502,11 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
 
     const openEditIncidental = (inc) => {
         setEditingIncidental(inc);
+        const rawSource = inc.requestSource || 'KEJADIAN_LAPANGAN';
+        const isKnownPreset = REQUEST_SOURCES.some((s) => s.value === rawSource);
         setIncidentalForm({
-            requestSource: inc.requestSource || 'KEJADIAN_LAPANGAN',
+            requestSource: isKnownPreset ? rawSource : 'LAINNYA',
+            customRequestSource: isKnownPreset ? '' : rawSource,
             summary: inc.summary || '',
             priority: inc.priority || 'PENTING',
             status: inc.status || 'BARU',
@@ -447,8 +523,11 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
         if (savingIncidental) return;
         setSavingIncidental(true);
         try {
+            const resolvedSource = incidentalForm.requestSource === 'LAINNYA'
+                ? (incidentalForm.customRequestSource.trim() || 'LAINNYA')
+                : incidentalForm.requestSource;
             const fd = new FormData();
-            fd.append('requestSource', incidentalForm.requestSource);
+            fd.append('requestSource', resolvedSource);
             fd.append('summary', incidentalForm.summary);
             fd.append('priority', incidentalForm.priority);
             fd.append('notes', incidentalForm.notes || '');
@@ -860,19 +939,14 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700">
                                                                 {srcLabel}
                                                             </span>
-                                                            {r.isCarryOver && (
+                                                            {inc.isCarryOver && (
                                                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                                                                    Lanjutan (Belum Capai Target)
+                                                                    Lanjutan (Belum Selesai)
                                                                 </span>
                                                             )}
                                                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${prioMeta.cls}`}>
                                                                 {prioMeta.label}
                                                             </span>
-                                                            {r.isCarryOver && (
-                                                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                                                                    Lanjutan (Belum Capai Target)
-                                                                </span>
-                                                            )}
                                                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${stMeta.cls}`}>
                                                                 {inc.status === 'DIPROSES' ? `Diproses (${inc.progressPercent || 0}%)` : stMeta.label}
                                                             </span>
@@ -1016,7 +1090,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                                 <th className="p-2.5 w-10">No</th>
                                                 <th className="p-2.5 w-32">Jenis</th>
                                                 <th className="p-2.5">Nama Kegiatan</th>
-                                                <th className="p-2.5">Target</th>
+                                                <th className="p-2.5">Kegiatan yang Akan Dilakukan</th>
                                                 <th className="p-2.5 w-40">Perkiraan Selesai</th>
                                                 <th className="p-2.5 w-20 text-right">Aksi</th>
                                             </tr>
@@ -1060,6 +1134,86 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                         </div>
                     </div>
                     )}
+
+                    {/* SECTION 5: HAL YANG PERLU KEPUTUSAN */}
+                    <div className="bg-white rounded-2xl border border-purple-200/80 shadow-2xs overflow-hidden">
+                        <div className="px-4 sm:px-5 py-3.5 bg-purple-50/70 border-b border-purple-100 flex items-center justify-between gap-2">
+                            <div>
+                                <h3 className="text-sm font-black text-purple-900 flex items-center gap-1.5">
+                                    <HelpCircle size={16} className="text-purple-600" />
+                                    Hal yang Perlu Keputusan ({decisionsNeeded.length})
+                                </h3>
+                                <p className="text-[11px] text-purple-800">
+                                    Otomatis masuk ke bagian E (Hal yang Perlu Keputusan) pada Laporan Pekanan Bidang Sarana.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={openCreateDecision}
+                                className="px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
+                            >
+                                <Plus size={14} /> Tambah Keputusan
+                            </button>
+                        </div>
+
+                        <div className="p-4">
+                            {decisionsNeeded.length === 0 ? (
+                                <p className="text-xs text-slate-400 text-center py-5">
+                                    Belum ada hal yang perlu diputuskan pada periode ini.
+                                </p>
+                            ) : (
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-xs text-left border-collapse">
+                                        <thead>
+                                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                                                <th className="p-2.5 w-10">No</th>
+                                                <th className="p-2.5">Hal yang Perlu Diputuskan</th>
+                                                <th className="p-2.5">Alasan</th>
+                                                <th className="p-2.5">Rekomendasi</th>
+                                                <th className="p-2.5">Dampak Jika Tidak Diputuskan</th>
+                                                <th className="p-2.5 w-28">Status</th>
+                                                <th className="p-2.5 w-20 text-right">Aksi</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {decisionsNeeded.map((dec, idx) => {
+                                                const canModify = isKabid || Number(dec.createdById) === Number(user?.id);
+                                                return (
+                                                    <tr key={dec.id} className="hover:bg-slate-50/70">
+                                                        <td className="p-2.5 font-mono text-slate-400">{idx + 1}</td>
+                                                        <td className="p-2.5 font-bold text-slate-800">
+                                                            {dec.decisionTopic}
+                                                            <div className="text-[10px] font-normal text-slate-400">Oleh: {dec.createdByName || '-'}</div>
+                                                        </td>
+                                                        <td className="p-2.5 text-slate-600">{dec.reason || '-'}</td>
+                                                        <td className="p-2.5 text-slate-600">{dec.recommendation || '-'}</td>
+                                                        <td className="p-2.5 text-slate-600">{dec.impactIfUndecided || '-'}</td>
+                                                        <td className="p-2.5">
+                                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                                dec.status === 'DECIDED'
+                                                                    ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                                                    : 'bg-purple-100 text-purple-700 border-purple-200'
+                                                            }`}>
+                                                                {dec.status === 'DECIDED' ? 'Diputuskan' : 'Menunggu'}
+                                                            </span>
+                                                        </td>
+                                                        <td className="p-2.5 text-right">
+                                                            {canModify && (
+                                                                <div className="inline-flex items-center gap-1">
+                                                                    <button type="button" onClick={() => openEditDecision(dec)} className="p-1 text-slate-500 hover:text-blue-600 rounded cursor-pointer"><Edit3 size={14} /></button>
+                                                                    <button type="button" onClick={() => handleDeleteDecision(dec.id)} className="p-1 text-slate-500 hover:text-rose-600 rounded cursor-pointer"><Trash2 size={14} /></button>
+                                                                </div>
+                                                            )}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                    </div>
                 </>
             )}
 
@@ -1105,13 +1259,13 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                 />
                             </div>
                             <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target *</label>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Kegiatan yang Akan Dilakukan *</label>
                                 <textarea
                                     rows={2}
                                     required
                                     value={nextWeekForm.target}
                                     onChange={(e) => setNextWeekForm({ ...nextWeekForm, target: e.target.value })}
-                                    placeholder="Uraikan target yang ingin dicapai pekan depan..."
+                                    placeholder="Uraikan kegiatan yang akan dilakukan pekan depan..."
                                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500"
                                 />
                             </div>
@@ -1505,7 +1659,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                         <form onSubmit={handleSaveIncidental} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Asal Permintaan</label>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Kategori Insidentil</label>
                                     <select
                                         value={incidentalForm.requestSource}
                                         onChange={(e) => setIncidentalForm({ ...incidentalForm, requestSource: e.target.value })}
@@ -1525,6 +1679,19 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                     </select>
                                 </div>
                             </div>
+                            {incidentalForm.requestSource === 'LAINNYA' && (
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Kategori Insidentil Lainnya *</label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={incidentalForm.customRequestSource}
+                                        onChange={(e) => setIncidentalForm({ ...incidentalForm, customRequestSource: e.target.value })}
+                                        placeholder="Tulis kategori pekerjaan insidentil..."
+                                        className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-amber-500"
+                                    />
+                                </div>
+                            )}
 
                             <div>
                                 <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Uraian Singkat *</label>
@@ -1698,6 +1865,94 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                 >
                                     {savingObstacle ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                                     <span>Simpan Kendala</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal Hal yang Perlu Keputusan */}
+            {showDecisionModal && (
+                <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden my-auto">
+                        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                            <div>
+                                <h3 className="text-base font-extrabold text-slate-800">
+                                    {editingDecision ? 'Edit Hal yang Perlu Keputusan' : 'Tambah Hal yang Perlu Keputusan'}
+                                </h3>
+                                <p className="text-xs text-slate-500 mt-0.5">
+                                    Sesuai tabel E Laporan Pekanan Bidang Sarana.
+                                </p>
+                            </div>
+                            <button type="button" onClick={() => setShowDecisionModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer">
+                                <X size={18} />
+                            </button>
+                        </div>
+                        <form onSubmit={handleSaveDecision} className="p-5 space-y-3.5">
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Hal yang Perlu Diputuskan *</label>
+                                <textarea
+                                    rows={2}
+                                    required
+                                    value={decisionForm.decisionTopic}
+                                    onChange={(e) => setDecisionForm({ ...decisionForm, decisionTopic: e.target.value })}
+                                    placeholder="Mis. Persetujuan pembelian genset cadangan / relokasi ruang kelas..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-purple-500"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Alasan</label>
+                                <textarea
+                                    rows={2}
+                                    value={decisionForm.reason}
+                                    onChange={(e) => setDecisionForm({ ...decisionForm, reason: e.target.value })}
+                                    placeholder="Latar belakang / alasan mengapa perlu keputusan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Rekomendasi</label>
+                                <textarea
+                                    rows={2}
+                                    value={decisionForm.recommendation}
+                                    onChange={(e) => setDecisionForm({ ...decisionForm, recommendation: e.target.value })}
+                                    placeholder="Saran / opsi solusi yang direkomendasikan..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Dampak Jika Tidak Diputuskan</label>
+                                <textarea
+                                    rows={2}
+                                    value={decisionForm.impactIfUndecided}
+                                    onChange={(e) => setDecisionForm({ ...decisionForm, impactIfUndecided: e.target.value })}
+                                    placeholder="Risiko / dampak operasional jika tertunda..."
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Status</label>
+                                <select
+                                    value={decisionForm.status}
+                                    onChange={(e) => setDecisionForm({ ...decisionForm, status: e.target.value })}
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                >
+                                    <option value="OPEN">Menunggu Keputusan</option>
+                                    <option value="DECIDED">Sudah Diputuskan</option>
+                                </select>
+                            </div>
+                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                                <button type="button" onClick={() => setShowDecisionModal(false)} className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer">
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingDecision}
+                                    className="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                >
+                                    {savingDecision ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                    <span>Simpan Keputusan</span>
                                 </button>
                             </div>
                         </form>

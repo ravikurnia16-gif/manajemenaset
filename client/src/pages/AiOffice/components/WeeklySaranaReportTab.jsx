@@ -24,6 +24,56 @@ function getDefaultWeek() {
     };
 }
 
+const INCIDENTAL_CATEGORY_OPTIONS = [
+    'Kepala Bidang',
+    'Tiket Unit',
+    'Pengurus Yayasan',
+    'Kejadian Lapangan',
+    'Perbaikan Darurat',
+    'Permintaan Unit'
+];
+
+const LEGACY_INCIDENTAL_CATEGORY_MAP = {
+    'tiket unit': 'Tiket Unit',
+    'tiket laporan unit': 'Tiket Unit',
+    'kepala bidang': 'Kepala Bidang',
+    pengurus: 'Pengurus Yayasan',
+    'pengurus yayasan': 'Pengurus Yayasan',
+    'kejadian lapangan': 'Kejadian Lapangan',
+    'perbaikan darurat': 'Perbaikan Darurat',
+    'permintaan unit': 'Permintaan Unit'
+};
+
+function normalizeIncidentalRows(rows) {
+    if (!Array.isArray(rows)) return [];
+    return rows.map((row) => {
+        const rawJob = String(row?.jobName || '').trim();
+        const match = rawJob.match(/^(.*?)\s*\((MENDESAK|PENTING|BIASA)\)$/i);
+        if (match) {
+            const mapped = LEGACY_INCIDENTAL_CATEGORY_MAP[match[1].trim().toLowerCase()];
+            if (mapped) {
+                const prio = match[2].toUpperCase();
+                const rawDesc = String(row?.description || '').trim();
+                const hasPrio = rawDesc.toUpperCase().startsWith(`[${prio}]`);
+                return {
+                    ...row,
+                    jobName: mapped,
+                    description: hasPrio ? rawDesc : (rawDesc ? `[${prio}] ${rawDesc}` : `[${prio}]`),
+                    isCustomCategory: false
+                };
+            }
+        }
+        const directMapped = LEGACY_INCIDENTAL_CATEGORY_MAP[rawJob.toLowerCase()];
+        if (directMapped) {
+            return { ...row, jobName: directMapped, isCustomCategory: false };
+        }
+        return {
+            ...row,
+            isCustomCategory: Boolean(row?.isCustomCategory) || (Boolean(rawJob) && !INCIDENTAL_CATEGORY_OPTIONS.includes(rawJob))
+        };
+    });
+}
+
 export default function WeeklySaranaReportTab({ showToast }) {
     const defWeek = getDefaultWeek();
     const [periodStart, setPeriodStart] = useState(defWeek.periodStart);
@@ -31,6 +81,8 @@ export default function WeeklySaranaReportTab({ showToast }) {
     const [loading, setLoading] = useState(true);
     const [drafting, setDrafting] = useState(false);
     const [saving, setSaving] = useState(false);
+    const [exportingPdf, setExportingPdf] = useState(false);
+    const [exportingDoc, setExportingDoc] = useState(false);
     const [savedReports, setSavedReports] = useState([]);
 
     const [report, setReport] = useState({
@@ -58,7 +110,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                     status: resPeriod.data.status || 'DRAFT',
                     annualProjectsJson: Array.isArray(resPeriod.data.annualProjectsJson) ? resPeriod.data.annualProjectsJson : [],
                     routineActivitiesJson: Array.isArray(resPeriod.data.routineActivitiesJson) ? resPeriod.data.routineActivitiesJson : [],
-                    incidentalActivitiesJson: Array.isArray(resPeriod.data.incidentalActivitiesJson) ? resPeriod.data.incidentalActivitiesJson : [],
+                    incidentalActivitiesJson: normalizeIncidentalRows(resPeriod.data.incidentalActivitiesJson),
                     obstaclesJson: Array.isArray(resPeriod.data.obstaclesJson) ? resPeriod.data.obstaclesJson : [],
                     nextWeekTargetsJson: Array.isArray(resPeriod.data.nextWeekTargetsJson) ? resPeriod.data.nextWeekTargetsJson : [],
                     decisionsNeededJson: Array.isArray(resPeriod.data.decisionsNeededJson) ? resPeriod.data.decisionsNeededJson : []
@@ -72,7 +124,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                         status: 'DRAFT',
                         annualProjectsJson: draftRes.data.annualProjectsJson || [],
                         routineActivitiesJson: draftRes.data.routineActivitiesJson || [],
-                        incidentalActivitiesJson: draftRes.data.incidentalActivitiesJson || [],
+                        incidentalActivitiesJson: normalizeIncidentalRows(draftRes.data.incidentalActivitiesJson),
                         obstaclesJson: draftRes.data.obstaclesJson || [],
                         nextWeekTargetsJson: draftRes.data.nextWeekTargetsJson || [],
                         decisionsNeededJson: draftRes.data.decisionsNeededJson || []
@@ -105,7 +157,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                 ...prev,
                 annualProjectsJson: d.annualProjectsJson || [],
                 routineActivitiesJson: d.routineActivitiesJson || [],
-                incidentalActivitiesJson: d.incidentalActivitiesJson || [],
+                incidentalActivitiesJson: normalizeIncidentalRows(d.incidentalActivitiesJson),
                 obstaclesJson: (d.obstaclesJson && d.obstaclesJson.length > 0) ? d.obstaclesJson : prev.obstaclesJson,
                 nextWeekTargetsJson: d.nextWeekTargetsJson || [],
                 decisionsNeededJson: d.decisionsNeededJson || []
@@ -125,8 +177,10 @@ export default function WeeklySaranaReportTab({ showToast }) {
         if (saving) return;
         setSaving(true);
         try {
+            const cleanIncidentals = (report.incidentalActivitiesJson || []).map(({ isCustomCategory, ...rest }) => rest);
             const res = await api.post('/weekly-sarana/reports', {
                 ...report,
+                incidentalActivitiesJson: cleanIncidentals,
                 periodStart,
                 periodEnd,
                 status: targetStatus
@@ -153,6 +207,20 @@ export default function WeeklySaranaReportTab({ showToast }) {
         });
     };
 
+    const handleIncidentalCategorySelect = (idx, val) => {
+        setReport((prev) => {
+            const list = [...(prev.incidentalActivitiesJson || [])];
+            const cur = list[idx] || {};
+            if (val === '__OTHER__') {
+                const keepCustom = cur.jobName && !INCIDENTAL_CATEGORY_OPTIONS.includes(cur.jobName) ? cur.jobName : '';
+                list[idx] = { ...cur, jobName: keepCustom, isCustomCategory: true };
+            } else {
+                list[idx] = { ...cur, jobName: val, isCustomCategory: false };
+            }
+            return { ...prev, incidentalActivitiesJson: list };
+        });
+    };
+
     const addRow = (sectionKey, template) => {
         setReport((prev) => ({
             ...prev,
@@ -168,6 +236,17 @@ export default function WeeklySaranaReportTab({ showToast }) {
     };
 
     const staffPhotoAttachments = [
+        ...(report.annualProjectsJson || []).flatMap((p) =>
+            (Array.isArray(p?.photos) ? p.photos : [])
+                .filter((ph) => ph && ph.photoUrl)
+                .map((ph) => ({
+                    source: 'Proyek Tahunan',
+                    title: ph.title || p.projectName || 'Proyek Tahunan',
+                    description: ph.description || '-',
+                    by: ph.by || '-',
+                    photoUrl: ph.photoUrl
+                }))
+        ),
         ...(report.routineActivitiesJson || [])
             .filter((r) => r && r.photoUrl)
             .map((r) => ({
@@ -188,8 +267,8 @@ export default function WeeklySaranaReportTab({ showToast }) {
             }))
     ];
 
-    const loadImageForPdf = async (rawUrl) => {
-        const fullUrl = getMediaUrl(rawUrl);
+    const loadImageForPdf = async (rawUrl, isPublicAsset = false) => {
+        const fullUrl = isPublicAsset ? rawUrl : getMediaUrl(rawUrl);
         if (!fullUrl) return null;
         try {
             const resp = await fetch(fullUrl);
@@ -225,119 +304,227 @@ export default function WeeklySaranaReportTab({ showToast }) {
     };
 
     const handleExportPdf = async () => {
-        const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-        const periodLabel = `${dayjs(periodStart).format('D MMMM')} - ${dayjs(periodEnd).format('D MMMM YYYY')}`.toUpperCase();
+        if (exportingPdf) return;
+        setExportingPdf(true);
+        try {
+        const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        const startD = dayjs(periodStart);
+        const endD = dayjs(periodEnd);
+        const sameMonthYear = startD.month() === endD.month() && startD.year() === endD.year();
+        const periodLabel = (sameMonthYear
+            ? `${startD.format('D')} - ${endD.format('D MMMM YYYY')}`
+            : `${startD.format('D MMMM')} - ${endD.format('D MMMM YYYY')}`
+        ).toUpperCase();
 
-        doc.setFontSize(14);
+        const pageWidth = 210;
+        const pageHeight = 297;
+        const marginLeft = 16;
+        const marginRight = 16;
+        const contentWidth = pageWidth - marginLeft - marginRight;
+
+        // KOP BIDANG SARANA (2 Logo: Kiri Yayasan, Kanan Bidang Sarana + Teks Resmi + Garis Oranye)
+        const [yayasanLogo, sarprasLogo] = await Promise.all([
+            loadImageForPdf('/logo_yayasan.jpg', true),
+            loadImageForPdf('/Sarpras.jpeg', true)
+        ]);
+        const maxLogoW = 26;
+        const maxLogoH = 22;
+        if (yayasanLogo?.dataUrl) {
+            const r1 = Math.min(maxLogoW / yayasanLogo.width, maxLogoH / yayasanLogo.height);
+            const w1 = yayasanLogo.width * r1;
+            const h1 = yayasanLogo.height * r1;
+            doc.addImage(yayasanLogo.dataUrl, 'JPEG', marginLeft, 10 + (maxLogoH - h1) / 2, w1, h1);
+        }
+        if (sarprasLogo?.dataUrl) {
+            const r2 = Math.min(maxLogoW / sarprasLogo.width, maxLogoH / sarprasLogo.height);
+            const w2 = sarprasLogo.width * r2;
+            const h2 = sarprasLogo.height * r2;
+            doc.addImage(sarprasLogo.dataUrl, 'JPEG', pageWidth - marginRight - w2, 10 + (maxLogoH - h2) / 2, w2, h2);
+        }
+
+        const centerX = pageWidth / 2;
         doc.setFont('helvetica', 'bold');
-        doc.text(report.title || 'LAPORAN PEKANAN BIDANG SARANA', 148.5, 14, { align: 'center' });
-        doc.setFontSize(11);
-        doc.text('YAYASAN DAR EL IMAN', 148.5, 20, { align: 'center' });
+        doc.setFontSize(13.5);
+        doc.setTextColor(0, 153, 68); // Hijau YAYASAN DAR EL-IMAN
+        doc.text('YAYASAN DAR EL-IMAN', centerX, 13.5, { align: 'center' });
+
+        doc.setFontSize(12);
+        doc.setTextColor(230, 108, 0); // Oranye BIDANG SARANA
+        doc.text('BIDANG SARANA', centerX, 18.5, { align: 'center' });
+
+        doc.setFont('times', 'normal');
+        doc.setFontSize(8.8);
+        doc.setTextColor(30, 41, 59);
+        doc.text('“Merawat dengan Ikhlas, Melayani dengan Sunnah.”', centerX, 23, { align: 'center' });
+        doc.text('Komplek islamic center, Surau Gadang, Kec. Nanggalo, Kota Padang,', centerX, 27, { align: 'center' });
+        doc.text('Sumatera Barat 25173.', centerX, 31, { align: 'center' });
+
+        doc.setFontSize(8.5);
+        doc.text('WA : 0895-3202-42508', marginLeft + maxLogoW + 4, 35.5);
+        doc.text('Email : dar.el.imansarpras@gmail.com', pageWidth - marginRight - maxLogoW - 4, 35.5, { align: 'right' });
+
+        doc.setDrawColor(230, 108, 0);
+        doc.setLineWidth(0.95);
+        doc.line(marginLeft, 37.5, pageWidth - marginRight, 37.5);
+
+        // Judul Laporan & Periode di bawah Kop
+        doc.setTextColor(0, 0, 0);
+        doc.setFont('times', 'bold');
+        doc.setFontSize(11.5);
+        doc.text(report.title || 'LAPORAN PEKANAN BIDANG SARANA', centerX, 44.5, { align: 'center' });
+        doc.setFont('times', 'normal');
         doc.setFontSize(10);
-        doc.setFont('helvetica', 'normal');
-        doc.text(periodLabel, 148.5, 25.5, { align: 'center' });
+        doc.text(periodLabel, centerX, 49.5, { align: 'center' });
 
-        let currentY = 32;
+        let currentY = 56;
 
-        const addSectionTable = (heading, columns, rows) => {
-            if (currentY > 175) {
+        const ensureSpace = (neededHeight = 28) => {
+            if (currentY + neededHeight > pageHeight - 16) {
                 doc.addPage();
-                currentY = 15;
+                currentY = 18;
             }
-            doc.setFontSize(10);
-            doc.setFont('helvetica', 'bold');
-            doc.text(heading, 14, currentY);
+        };
+
+        const addSectionTable = (heading, columns, rows, { leftOffset = marginLeft, colStyles = {} } = {}) => {
+            ensureSpace(26);
+            doc.setTextColor(0, 0, 0);
+            doc.setFont('times', 'bold');
+            doc.setFontSize(10.5);
+            doc.text(heading, leftOffset, currentY);
             autoTable(doc, {
                 startY: currentY + 2,
                 head: [columns],
                 body: rows.length > 0 ? rows : [['-', ...columns.slice(1).map(() => '-')]],
                 theme: 'grid',
-                styles: { fontSize: 8, cellPadding: 2, valign: 'top', overflow: 'linebreak' },
-                headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold' },
-                margin: { left: 14, right: 14 }
+                styles: {
+                    font: 'times',
+                    fontSize: 9,
+                    textColor: [0, 0, 0],
+                    lineColor: [0, 0, 0],
+                    lineWidth: 0.2,
+                    cellPadding: 2.2,
+                    valign: 'top',
+                    overflow: 'linebreak'
+                },
+                headStyles: {
+                    font: 'times',
+                    fillColor: [248, 250, 252],
+                    textColor: [0, 0, 0],
+                    fontStyle: 'bold',
+                    lineColor: [0, 0, 0],
+                    lineWidth: 0.25
+                },
+                columnStyles: colStyles,
+                margin: { left: leftOffset, right: marginRight }
             });
             currentY = doc.lastAutoTable.finalY + 7;
         };
 
-        // 1. PROYEK TAHUNAN
+        // A. PROYEK TAHUNAN
         addSectionTable(
-            'PROYEK TAHUNAN',
-            ['No', 'Nama Proyek', 'Target', 'Progress Pekan Lalu', 'Progress Pekan Ini', 'Kegiatan Pekan Ini', 'Status'],
-            (report.annualProjectsJson || []).map((r, i) => [
-                i + 1,
-                r.projectName || '-',
-                r.target || '-',
-                r.lastWeekProgress || '-',
-                r.thisWeekProgress || '-',
-                r.thisWeekActivity || '-',
-                r.status || 'On Progress'
-            ])
+            'A. PROYEK TAHUNAN',
+            [
+                'No',
+                'Nama Proyek',
+                'Target',
+                'Progress Pekan Lalu (dalam bentuk % dan uraian)',
+                'Progress Pekan Ini (dalam bentuk Persentase dan uraian)',
+                'Status'
+            ],
+            (report.annualProjectsJson || []).map((r, i) => {
+                const thisWeekCombined = [
+                    r.thisWeekProgress && r.thisWeekProgress !== '-' ? r.thisWeekProgress : '',
+                    r.thisWeekActivity && r.thisWeekActivity !== '-' ? r.thisWeekActivity : ''
+                ].filter(Boolean).join('\n') || '-';
+                return [
+                    `${i + 1}.`,
+                    r.projectName || '-',
+                    r.target || '-',
+                    r.lastWeekProgress || '-',
+                    thisWeekCombined,
+                    r.status || 'On Progress'
+                ];
+            }),
+            { colStyles: { 0: { cellWidth: 10, halign: 'center' }, 5: { cellWidth: 22 } } }
         );
 
-        // 2. NON PROYEK - PEKERJAAN RUTIN
+        // B. NON PROYEK
+        ensureSpace(32);
+        doc.setTextColor(0, 0, 0);
+        doc.setFont('times', 'bold');
+        doc.setFontSize(10.5);
+        doc.text('B. NON PROYEK', marginLeft, currentY);
+        currentY += 5.5;
+
+        // a) PEKERJAAN RUTIN
         addSectionTable(
-            'NON PROYEK — PEKERJAAN RUTIN',
+            'a) PEKERJAAN RUTIN',
             ['No', 'Pekerjaan', 'Uraian', 'Status'],
             (report.routineActivitiesJson || []).map((r, i) => [
-                i + 1,
+                `${i + 1}.`,
                 r.jobName || '-',
                 r.description || '-',
                 r.status || 'On Progress'
-            ])
+            ]),
+            { leftOffset: marginLeft + 6, colStyles: { 0: { cellWidth: 10, halign: 'center' }, 3: { cellWidth: 24 } } }
         );
 
-        // 3. NON PROYEK - INSIDENTIL
+        // b) INSIDENTIL
         addSectionTable(
-            'NON PROYEK — INSIDENTIL',
-            ['No', 'Pekerjaan', 'Uraian', 'Status'],
+            'b) INSIDENTIL',
+            ['No', 'Kategori Insidentil', 'Uraian', 'Status'],
             (report.incidentalActivitiesJson || []).map((r, i) => [
-                i + 1,
+                `${i + 1}.`,
                 r.jobName || '-',
                 r.description || '-',
                 r.status || 'On Progress'
-            ])
+            ]),
+            { leftOffset: marginLeft + 6, colStyles: { 0: { cellWidth: 10, halign: 'center' }, 3: { cellWidth: 24 } } }
         );
 
-        // 4. KENDALA DAN DUKUNGAN YANG DIBUTUHKAN
+        // C. KENDALA DAN DUKUNGAN YANG DIBUTUHKAN
         addSectionTable(
-            'KENDALA DAN DUKUNGAN YANG DIBUTUHKAN',
+            'C. KENDALA DAN DUKUNGAN YANG DIBUTUHKAN',
             ['No', 'Kendala', 'Dampak', 'Tindakan yang Sudah Dilakukan', 'Dukungan yang Dibutuhkan'],
             (report.obstaclesJson || []).map((r, i) => [
-                i + 1,
+                `${i + 1}.`,
                 r.obstacle || '-',
                 r.impact || '-',
                 r.actionTaken || '-',
                 r.supportNeeded || '-'
-            ])
+            ]),
+            { colStyles: { 0: { cellWidth: 10, halign: 'center' } } }
         );
 
-        // 5. TARGET PEKAN DEPAN
+        // D. TARGET PEKAN DEPAN
         addSectionTable(
-            'TARGET PEKAN DEPAN',
-            ['No', 'Jenis (Proyek/Non Proyek)', 'Nama Kegiatan', 'Target', 'Perkiraan Selesai'],
+            'D. TARGET PEKAN DEPAN',
+            ['No', 'Jenis (Proyek/Non Proyek)', 'Nama Kegiatan', 'Kegiatan yang Akan Dilakukan', 'Perkiraan Selesai'],
             (report.nextWeekTargetsJson || []).map((r, i) => [
-                i + 1,
+                `${i + 1}.`,
                 r.category || 'Proyek',
                 r.activityName || '-',
                 r.target || '-',
                 r.estimatedFinish || '-'
-            ])
+            ]),
+            { colStyles: { 0: { cellWidth: 10, halign: 'center' }, 1: { cellWidth: 34 } } }
         );
 
-        // 6. HAL YANG PERLU KEPUTUSAN
+        // E. HAL YANG PERLU KEPUTUSAN
         addSectionTable(
-            'HAL YANG PERLU KEPUTUSAN',
+            'E. HAL YANG PERLU KEPUTUSAN',
             ['No', 'Hal yang Perlu Diputuskan', 'Alasan', 'Rekomendasi', 'Dampak Jika Tidak Diputuskan'],
             (report.decisionsNeededJson || []).map((r, i) => [
-                i + 1,
+                `${i + 1}.`,
                 r.decisionTopic || '-',
                 r.reason || '-',
                 r.recommendation || '-',
                 r.impactIfUndecided || '-'
-            ])
+            ]),
+            { colStyles: { 0: { cellWidth: 10, halign: 'center' } } }
         );
 
-        // 7. LAMPIRAN FOTO KEGIATAN STAF (FOTO + URAIAN DI BAWAH FOTO)
+        // LAMPIRAN FOTO PER ITEM (GRID 2 KOLOM x 2-3 BARIS = 4-6 FOTO PER HALAMAN A4 PORTRAIT)
         if (staffPhotoAttachments.length > 0) {
             const loadedImgs = await Promise.all(
                 staffPhotoAttachments.map(async (att) => ({
@@ -348,63 +535,288 @@ export default function WeeklySaranaReportTab({ showToast }) {
             const validAttachments = loadedImgs.filter((a) => a.imgData);
             if (validAttachments.length > 0) {
                 doc.addPage();
-                doc.setFontSize(12);
-                doc.setFont('helvetica', 'bold');
-                doc.text('LAMPIRAN FOTO KEGIATAN STAF', 148.5, 14, { align: 'center' });
+                doc.setTextColor(0, 0, 0);
+                doc.setFont('times', 'bold');
+                doc.setFontSize(11);
+                doc.text('LAMPIRAN FOTO KEGIATAN', pageWidth / 2, 16, { align: 'center' });
 
                 let imgY = 22;
-                const colWidth = 128;
-                const colGap = 13;
-                const imgBoxH = 68;
+                const colGap = 6;
+                const colWidth = (contentWidth - colGap) / 2; // ~86mm per kolom
+                const imgBoxH = 52; // cukup tinggi & rapi untuk 3 baris (6 foto) per halaman A4 Portrait
 
                 for (let i = 0; i < validAttachments.length; i += 2) {
                     const pair = validAttachments.slice(i, i + 2);
-                    const rowHeights = pair.map((item) => {
-                        const captionLines = doc.splitTextToSize(`${item.title} (${item.source}) — ${item.description}`, colWidth - 4);
-                        return imgBoxH + 8 + captionLines.length * 4 + 6;
-                    });
-                    const maxRowH = Math.max(...rowHeights);
+                    const prepared = pair.map((item, idxInPair) => {
+                        const numberLabel = `${i + idxInPair + 1}. ${item.title}`;
+                        doc.setFont('times', 'bold');
+                        doc.setFontSize(9.5);
+                        const titleLines = doc.splitTextToSize(numberLabel, colWidth - 5);
 
-                    if (imgY + maxRowH > 195) {
+                        const headerH = titleLines.length * 4 + 3.5;
+                        const totalH = headerH + imgBoxH + 4;
+                        return { item, titleLines, headerH, totalH };
+                    });
+
+                    const maxRowH = Math.max(...prepared.map((p) => p.totalH));
+                    if (imgY + maxRowH > pageHeight - 14) {
                         doc.addPage();
                         imgY = 16;
                     }
 
-                    pair.forEach((item, colIdx) => {
-                        const x = 14 + colIdx * (colWidth + colGap);
-                        doc.setDrawColor(226, 232, 240);
+                    prepared.forEach((p, colIdx) => {
+                        const x = marginLeft + colIdx * (colWidth + colGap);
+                        doc.setDrawColor(160, 160, 160);
+                        doc.setLineWidth(0.2);
                         doc.rect(x, imgY, colWidth, maxRowH);
 
-                        const { dataUrl, width, height } = item.imgData;
-                        const maxW = colWidth - 4;
-                        const maxH = imgBoxH - 2;
+                        const cursorY = imgY + 4.8;
+                        doc.setTextColor(0, 0, 0);
+                        doc.setFont('times', 'bold');
+                        doc.setFontSize(9.5);
+                        doc.text(p.titleLines, x + 2.5, cursorY);
+
+                        const imgAreaTop = imgY + p.headerH + 1;
+                        const maxW = colWidth - 5;
+                        const maxH = imgBoxH;
+                        const { dataUrl, width, height } = p.item.imgData;
                         const ratio = Math.min(maxW / width, maxH / height);
                         const drawW = width * ratio;
                         const drawH = height * ratio;
                         const drawX = x + (colWidth - drawW) / 2;
-                        const drawY = imgY + 2 + (maxH - drawH) / 2;
+                        const drawY = imgAreaTop + (maxH - drawH) / 2;
                         doc.addImage(dataUrl, 'JPEG', drawX, drawY, drawW, drawH);
-
-                        const textStartY = imgY + imgBoxH + 5;
-                        doc.setFontSize(8);
-                        doc.setFont('helvetica', 'bold');
-                        const titleLines = doc.splitTextToSize(`${item.title} (${item.source})`, colWidth - 6);
-                        doc.text(titleLines, x + 3, textStartY);
-
-                        doc.setFont('helvetica', 'normal');
-                        doc.setFontSize(7.5);
-                        const descY = textStartY + titleLines.length * 3.8 + 1;
-                        const descLines = doc.splitTextToSize(`${item.description} • Oleh: ${item.by}`, colWidth - 6);
-                        doc.text(descLines, x + 3, descY);
                     });
 
-                    imgY += maxRowH + 6;
+                    imgY += maxRowH + 4.5;
                 }
             }
         }
 
+        // Footer resmi Yayasan di setiap halaman PDF
+        const totalPages = doc.internal.getNumberOfPages();
+        for (let p = 1; p <= totalPages; p++) {
+            doc.setPage(p);
+            doc.setFont('times', 'normal');
+            doc.setFontSize(7.5);
+            doc.setTextColor(71, 85, 105);
+            doc.text(
+                'Alamat : Jl. Gajah Mada, Gang BPKP II, RT01/RW05, Kel. Kampung Olo, Kec. Nanggalo Padang, Sumatera Barat,',
+                pageWidth / 2,
+                pageHeight - 10,
+                { align: 'center' }
+            );
+            doc.text(
+                '25143, Indonesia, Telp. : 0751 - 447950, HP/WA : 0895320242508 www.dareliman.or.id',
+                pageWidth / 2,
+                pageHeight - 6.5,
+                { align: 'center' }
+            );
+        }
+
         doc.save(`Laporan_Pekanan_Bidang_Sarana_${periodStart}_${periodEnd}.pdf`);
         showToast?.('PDF Laporan Pekanan Bidang Sarana berhasil diunduh.', 'success');
+        } catch (err) {
+            console.error('Export PDF failed:', err);
+            showToast?.('Gagal mengekspor PDF: ' + (err?.message || 'Terjadi kesalahan'), 'error');
+        } finally {
+            setExportingPdf(false);
+        }
+    };
+
+    const escapeHtml = (val) => String(val ?? '-')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/\n/g, '<br/>');
+
+    const handleExportDoc = async () => {
+        if (exportingDoc) return;
+        setExportingDoc(true);
+        try {
+            const startD = dayjs(periodStart);
+            const endD = dayjs(periodEnd);
+            const sameMonthYear = startD.month() === endD.month() && startD.year() === endD.year();
+            const periodLabel = (sameMonthYear
+                ? `${startD.format('D')} - ${endD.format('D MMMM YYYY')}`
+                : `${startD.format('D MMMM')} - ${endD.format('D MMMM YYYY')}`
+            ).toUpperCase();
+
+            const renderTable = (headers, rows) => {
+                const bodyRows = rows.length > 0 ? rows : [['-', ...headers.slice(1).map(() => '-')]];
+                return `
+                    <table style="width:100%; border-collapse:collapse; font-family:'Times New Roman', serif; font-size:10pt; margin-top:4px; margin-bottom:14px;">
+                        <thead>
+                            <tr>
+                                ${headers.map((h) => `<th style="border:1px solid #000; padding:5px 6px; background:#f8fafc; text-align:left; vertical-align:top; font-weight:bold;">${escapeHtml(h)}</th>`).join('')}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${bodyRows.map((row) => `
+                                <tr>
+                                    ${row.map((cell, cIdx) => `<td style="border:1px solid #000; padding:5px 6px; vertical-align:top; ${cIdx === 0 ? 'text-align:center; width:28px;' : ''}">${escapeHtml(cell)}</td>`).join('')}
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                `;
+            };
+
+            const projRows = (report.annualProjectsJson || []).map((r, i) => {
+                const thisWeekCombined = [
+                    r.thisWeekProgress && r.thisWeekProgress !== '-' ? r.thisWeekProgress : '',
+                    r.thisWeekActivity && r.thisWeekActivity !== '-' ? r.thisWeekActivity : ''
+                ].filter(Boolean).join('\n') || '-';
+                return [
+                    `${i + 1}.`,
+                    r.projectName || '-',
+                    r.target || '-',
+                    r.lastWeekProgress || '-',
+                    thisWeekCombined,
+                    r.status || 'On Progress'
+                ];
+            });
+
+            const routineRows = (report.routineActivitiesJson || []).map((r, i) => [
+                `${i + 1}.`, r.jobName || '-', r.description || '-', r.status || 'On Progress'
+            ]);
+            const incRows = (report.incidentalActivitiesJson || []).map((r, i) => [
+                `${i + 1}.`, r.jobName || '-', r.description || '-', r.status || 'On Progress'
+            ]);
+            const obsRows = (report.obstaclesJson || []).map((r, i) => [
+                `${i + 1}.`, r.obstacle || '-', r.impact || '-', r.actionTaken || '-', r.supportNeeded || '-'
+            ]);
+            const nextRows = (report.nextWeekTargetsJson || []).map((r, i) => [
+                `${i + 1}.`, r.category || 'Proyek', r.activityName || '-', r.target || '-', r.estimatedFinish || '-'
+            ]);
+            const decRows = (report.decisionsNeededJson || []).map((r, i) => [
+                `${i + 1}.`, r.decisionTopic || '-', r.reason || '-', r.recommendation || '-', r.impactIfUndecided || '-'
+            ]);
+
+            let photoHtml = '';
+            if (staffPhotoAttachments.length > 0) {
+                const loadedImgs = await Promise.all(
+                    staffPhotoAttachments.map(async (att) => ({
+                        ...att,
+                        imgData: await loadImageForPdf(att.photoUrl)
+                    }))
+                );
+                const validAttachments = loadedImgs.filter((a) => a.imgData);
+                if (validAttachments.length > 0) {
+                    const pairRows = [];
+                    for (let i = 0; i < validAttachments.length; i += 2) {
+                        const left = validAttachments[i];
+                        const right = validAttachments[i + 1];
+                        const renderCell = (item, num) => item ? `
+                            <td style="width:50%; border:1px solid #999; padding:8px; vertical-align:top;">
+                                <div style="font-weight:bold; font-size:10pt; margin-bottom:6px;">${num}. ${escapeHtml(item.title)}</div>
+                                <div style="text-align:center;">
+                                    <img src="${item.imgData.dataUrl}" style="max-width:100%; max-height:190px; height:auto;" />
+                                </div>
+                            </td>
+                        ` : '<td style="width:50%;"></td>';
+                        pairRows.push(`<tr>${renderCell(left, i + 1)}${renderCell(right, i + 2)}</tr>`);
+                    }
+                    photoHtml = `
+                        <div style="page-break-before:always;"></div>
+                        <h3 style="text-align:center; font-family:'Times New Roman', serif; font-size:12pt; margin:0 0 10px 0;">LAMPIRAN FOTO KEGIATAN</h3>
+                        <table style="width:100%; border-collapse:separate; border-spacing:8px; font-family:'Times New Roman', serif;">
+                            <tbody>${pairRows.join('')}</tbody>
+                        </table>
+                    `;
+                }
+            }
+
+            const [yayasanLogo, sarprasLogo] = await Promise.all([
+                loadImageForPdf('/logo_yayasan.jpg', true),
+                loadImageForPdf('/Sarpras.jpeg', true)
+            ]);
+            const html = `
+                <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+                <head>
+                    <meta charset="utf-8" />
+                    <style>
+                        @page { size: A4 portrait; margin: 16mm; }
+                        body { font-family: 'Times New Roman', serif; font-size: 11pt; color: #000; }
+                        .sec-title { font-weight: bold; font-size: 11pt; margin: 10px 0 4px 0; }
+                        .sub-wrap { margin-left: 18px; }
+                    </style>
+                </head>
+                <body>
+                    <table style="width:100%; border-bottom:3px solid #e66c00; padding-bottom:6px; margin-bottom:12px; border-collapse:collapse;">
+                        <tr>
+                            <td style="width:82px; text-align:center; vertical-align:middle;">
+                                ${yayasanLogo?.dataUrl ? `<img src="${yayasanLogo.dataUrl}" style="width:74px; height:74px; object-fit:contain;" />` : ''}
+                            </td>
+                            <td style="text-align:center; vertical-align:middle; padding:0 6px;">
+                                <div style="font-family:Arial, sans-serif; font-size:14pt; font-weight:bold; color:#009944; line-height:1.15;">YAYASAN DAR EL-IMAN</div>
+                                <div style="font-family:Arial, sans-serif; font-size:12pt; font-weight:bold; color:#e66c00; line-height:1.2; margin-bottom:2px;">BIDANG SARANA</div>
+                                <div style="font-family:'Times New Roman', serif; font-size:9.5pt; color:#1e293b;">&ldquo;Merawat dengan Ikhlas, Melayani dengan Sunnah.&rdquo;</div>
+                                <div style="font-family:'Times New Roman', serif; font-size:9.5pt; color:#1e293b;">Komplek islamic center, Surau Gadang, Kec. Nanggalo, Kota Padang,</div>
+                                <div style="font-family:'Times New Roman', serif; font-size:9.5pt; color:#1e293b;">Sumatera Barat 25173.</div>
+                                <table style="width:100%; margin-top:2px; border-collapse:collapse;">
+                                    <tr>
+                                        <td style="font-family:'Times New Roman', serif; font-size:9pt; color:#1e293b; text-align:left;">WA : 0895-3202-42508</td>
+                                        <td style="font-family:'Times New Roman', serif; font-size:9pt; color:#1e293b; text-align:right;">Email : dar.el.imansarpras@gmail.com</td>
+                                    </tr>
+                                </table>
+                            </td>
+                            <td style="width:82px; text-align:center; vertical-align:middle;">
+                                ${sarprasLogo?.dataUrl ? `<img src="${sarprasLogo.dataUrl}" style="width:74px; height:74px; object-fit:contain;" />` : ''}
+                            </td>
+                        </tr>
+                    </table>
+                    <div style="text-align:center; margin-bottom:14px;">
+                        <div style="font-size:12pt; font-weight:bold;">${escapeHtml(report.title || 'LAPORAN PEKANAN BIDANG SARANA')}</div>
+                        <div style="font-size:10.5pt;">${escapeHtml(periodLabel)}</div>
+                    </div>
+
+                    <div class="sec-title">A. PROYEK TAHUNAN</div>
+                    ${renderTable(['No', 'Nama Proyek', 'Target', 'Progress Pekan Lalu (dalam bentuk % dan uraian)', 'Progress Pekan Ini (dalam bentuk Persentase dan uraian)', 'Status'], projRows)}
+
+                    <div class="sec-title">B. NON PROYEK</div>
+                    <div class="sub-wrap">
+                        <div class="sec-title">a) PEKERJAAN RUTIN</div>
+                        ${renderTable(['No', 'Pekerjaan', 'Uraian', 'Status'], routineRows)}
+                        <div class="sec-title">b) INSIDENTIL</div>
+                        ${renderTable(['No', 'Kategori Insidentil', 'Uraian', 'Status'], incRows)}
+                    </div>
+
+                    <div class="sec-title">C. KENDALA DAN DUKUNGAN YANG DIBUTUHKAN</div>
+                    ${renderTable(['No', 'Kendala', 'Dampak', 'Tindakan yang Sudah Dilakukan', 'Dukungan yang Dibutuhkan'], obsRows)}
+
+                    <div class="sec-title">D. TARGET PEKAN DEPAN</div>
+                    ${renderTable(['No', 'Jenis (Proyek/Non Proyek)', 'Nama Kegiatan', 'Kegiatan yang Akan Dilakukan', 'Perkiraan Selesai'], nextRows)}
+
+                    <div class="sec-title">E. HAL YANG PERLU KEPUTUSAN</div>
+                    ${renderTable(['No', 'Hal yang Perlu Diputuskan', 'Alasan', 'Rekomendasi', 'Dampak Jika Tidak Diputuskan'], decRows)}
+
+                    ${photoHtml}
+                    <div style="margin-top:22px; text-align:center; font-family:'Times New Roman', serif; font-size:8.5pt; color:#475569;">
+                        Alamat : Jl. Gajah Mada, Gang BPKP II, RT01/RW05, Kel. Kampung Olo, Kec. Nanggalo Padang, Sumatera Barat,<br/>
+                        25143, Indonesia, Telp. : 0751 - 447950, HP/WA : 0895320242508 www.dareliman.or.id
+                    </div>
+                </body>
+                </html>
+            `;
+
+            const blob = new Blob(['\ufeff', html], { type: 'application/msword' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `Laporan_Pekanan_Bidang_Sarana_${periodStart}_${periodEnd}.doc`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast?.('File Word (.doc) Laporan Pekanan berhasil diunduh.', 'success');
+        } catch (err) {
+            console.error('Export DOC failed:', err);
+            showToast?.('Gagal mengekspor DOC: ' + (err?.message || 'Terjadi kesalahan'), 'error');
+        } finally {
+            setExportingDoc(false);
+        }
     };
 
     return (
@@ -514,10 +926,21 @@ export default function WeeklySaranaReportTab({ showToast }) {
                         </button>
                         <button
                             type="button"
+                            disabled={exportingPdf}
                             onClick={handleExportPdf}
-                            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
-                            <Printer size={14} /> Export PDF (6 Tabel)
+                            {exportingPdf ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+                            <span>Download PDF</span>
+                        </button>
+                        <button
+                            type="button"
+                            disabled={exportingDoc}
+                            onClick={handleExportDoc}
+                            className="px-3.5 py-2 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                            {exportingDoc ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />}
+                            <span>Download DOC</span>
                         </button>
                     </div>
                 </div>
@@ -651,24 +1074,53 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                 <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                                     <tr>
                                         <th className="p-2.5 w-10">No</th>
-                                        <th className="p-2.5">Pekerjaan</th>
+                                        <th className="p-2.5 min-w-[190px]">Kategori Insidentil</th>
                                         <th className="p-2.5">Uraian</th>
                                         <th className="p-2.5 w-40">Status</th>
                                         <th className="p-2.5 w-10"></th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
-                                    {(report.incidentalActivitiesJson || []).map((row, idx) => (
-                                        <tr key={idx}>
-                                            <td className="p-2 text-center font-bold text-slate-400">{idx + 1}</td>
-                                            <td className="p-2"><input value={row.jobName || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'jobName', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
-                                            <td className="p-2"><textarea rows={2} value={row.description || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'description', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
-                                            <td className="p-2"><input value={row.status || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'status', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold" /></td>
-                                            <td className="p-2 text-center">
-                                                <button type="button" onClick={() => removeRow('incidentalActivitiesJson', idx)} className="text-rose-500 hover:bg-rose-50 p-1 rounded cursor-pointer"><Trash2 size={14} /></button>
-                                            </td>
-                                        </tr>
-                                    ))}
+                                    {(report.incidentalActivitiesJson || []).map((row, idx) => {
+                                        const isPreset = INCIDENTAL_CATEGORY_OPTIONS.includes(row.jobName);
+                                        const selectValue = (row.isCustomCategory || (row.jobName && !isPreset))
+                                            ? '__OTHER__'
+                                            : (row.jobName || '');
+                                        return (
+                                            <tr key={idx}>
+                                                <td className="p-2 text-center font-bold text-slate-400">{idx + 1}</td>
+                                                <td className="p-2 align-top">
+                                                    <div className="space-y-1.5">
+                                                        <select
+                                                            value={selectValue}
+                                                            onChange={(e) => handleIncidentalCategorySelect(idx, e.target.value)}
+                                                            className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold text-slate-700"
+                                                        >
+                                                            <option value="">-- Pilih Kategori --</option>
+                                                            {INCIDENTAL_CATEGORY_OPTIONS.map((opt) => (
+                                                                <option key={opt} value={opt}>{opt}</option>
+                                                            ))}
+                                                            <option value="__OTHER__">Lainnya (tulis manual)...</option>
+                                                        </select>
+                                                        {selectValue === '__OTHER__' && (
+                                                            <input
+                                                                type="text"
+                                                                value={row.jobName || ''}
+                                                                onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'jobName', e.target.value)}
+                                                                placeholder="Tulis kategori insidentil lainnya..."
+                                                                className="w-full px-2 py-1.5 bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-400"
+                                                            />
+                                                        )}
+                                                    </div>
+                                                </td>
+                                                <td className="p-2 align-top"><textarea rows={2} value={row.description || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'description', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
+                                                <td className="p-2 align-top"><input value={row.status || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'status', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold" /></td>
+                                                <td className="p-2 text-center align-top">
+                                                    <button type="button" onClick={() => removeRow('incidentalActivitiesJson', idx)} className="text-rose-500 hover:bg-rose-50 p-1 rounded cursor-pointer"><Trash2 size={14} /></button>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>
@@ -739,7 +1191,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                         <th className="p-2.5 w-10">No</th>
                                         <th className="p-2.5 w-32">Jenis</th>
                                         <th className="p-2.5">Nama Kegiatan</th>
-                                        <th className="p-2.5">Target</th>
+                                        <th className="p-2.5">Kegiatan yang Akan Dilakukan</th>
                                         <th className="p-2.5 w-40">Perkiraan Selesai</th>
                                         <th className="p-2.5 w-10"></th>
                                     </tr>
@@ -819,7 +1271,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                 7. Lampiran Foto Kegiatan Staf ({staffPhotoAttachments.length})
                             </h4>
                             <span className="text-[11px] text-slate-500">
-                                Diambil otomatis dari foto bukti Pekerjaan Rutin &amp; Insidentil staf (otomatis tercetak di PDF).
+                                Diambil otomatis dari foto bukti Proyek Tahunan, Pekerjaan Rutin &amp; Insidentil staf (otomatis tercetak di PDF).
                             </span>
                         </div>
                         <div className="p-4">

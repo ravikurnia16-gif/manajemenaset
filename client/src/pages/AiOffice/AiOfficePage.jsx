@@ -1101,7 +1101,7 @@ export default function AiOfficePage() {
                     <p className="text-xs font-semibold">Memuat ruang kerja Kantor AI...</p>
                 </div>
             ) : activeTab === 'WEEKLY_REPORT' ? (
-                <WeeklySaranaReportTab showToast={showToast} />
+                <WeeklySaranaReportTab showToast={showNotice} />
             ) : activeTab === 'ACC_QUEUE' ? (
                 <div className="space-y-6">
                     {/* Legacy Proposed List (if any) */}

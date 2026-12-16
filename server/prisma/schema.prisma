@@ -3000,6 +3000,24 @@ model SaranaWeeklyReport {
   @@index([status])
 }
 
+model SaranaDecisionNeeded {
+  id                Int      @id @default(autoincrement())
+  decisionTopic     String   @db.Text
+  reason            String?  @db.Text
+  recommendation    String?  @db.Text
+  impactIfUndecided String?  @db.Text
+  status            String   @default("OPEN") // OPEN | DECIDED
+  periodStart       String   // YYYY-MM-DD
+  periodEnd         String   // YYYY-MM-DD
+  createdById       Int?
+  createdByName     String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([periodStart, periodEnd])
+  @@index([createdById])
+}
+
 // ==========================================
 // PENGADAAN ASET TERINTEGRASI SIKAD KEUANGAN
 // (Terpisah dari model Procurement lama)

@@ -43,6 +43,10 @@ router.post('/obstacles', ctrl.createObstacle);
 router.put('/obstacles/:id', ctrl.updateObstacle);
 router.delete('/obstacles/:id', ctrl.deleteObstacle);
 
+router.post('/decisions-needed', ctrl.createDecisionNeeded);
+router.put('/decisions-needed/:id', ctrl.updateDecisionNeeded);
+router.delete('/decisions-needed/:id', ctrl.deleteDecisionNeeded);
+
 router.post('/next-week-plans', ctrl.createNextWeekPlan);
 router.put('/next-week-plans/:id', ctrl.updateNextWeekPlan);
 router.delete('/next-week-plans/:id', ctrl.deleteNextWeekPlan);

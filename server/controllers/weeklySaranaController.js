@@ -331,6 +331,33 @@ exports.deleteObstacle = async (req, res) => {
     }
 };
 
+exports.createDecisionNeeded = async (req, res) => {
+    try {
+        const created = await weeklySaranaService.createDecisionNeeded(req.body, req.user);
+        res.status(201).json(created);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.updateDecisionNeeded = async (req, res) => {
+    try {
+        const updated = await weeklySaranaService.updateDecisionNeeded(req.params.id, req.body, req.user);
+        res.json(updated);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.deleteDecisionNeeded = async (req, res) => {
+    try {
+        const result = await weeklySaranaService.deleteDecisionNeeded(req.params.id, req.user);
+        res.json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
 exports.createNextWeekPlan = async (req, res) => {
     try {
         const created = await weeklySaranaService.createNextWeekPlan(req.body, req.user);
