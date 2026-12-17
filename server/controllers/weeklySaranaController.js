@@ -83,7 +83,11 @@ exports.setDevClock = async (req, res) => {
 exports.listProjects = async (req, res) => {
     try {
         const projects = await weeklySaranaService.listProjects(req.user);
-        res.json({ projects, canManage: weeklySaranaService.isKabidSarana(req.user) });
+        res.json({
+            projects,
+            canManage: weeklySaranaService.isKabidSarana(req.user),
+            canCreate: weeklySaranaService.canCreateAnnualProject(req.user)
+        });
     } catch (err) {
         res.status(err.statusCode || 500).json({ error: err.message });
     }
@@ -91,8 +95,8 @@ exports.listProjects = async (req, res) => {
 
 exports.createProject = async (req, res) => {
     try {
-        if (!weeklySaranaService.isKabidSarana(req.user)) {
-            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana / Super Admin yang dapat membuat Proyek Tahunan.' });
+        if (!weeklySaranaService.canCreateAnnualProject(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana, Admin Aset, atau Super Admin yang dapat membuat Proyek Tahunan.' });
         }
         const created = await weeklySaranaService.createProject(req.body, req.user);
         res.status(201).json(created);
@@ -103,10 +107,10 @@ exports.createProject = async (req, res) => {
 
 exports.updateProject = async (req, res) => {
     try {
-        if (!weeklySaranaService.isKabidSarana(req.user)) {
-            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana / Super Admin yang dapat mengubah Proyek Tahunan.' });
+        if (!weeklySaranaService.canCreateAnnualProject(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana, Admin Aset, atau Super Admin yang dapat mengubah Proyek Tahunan.' });
         }
-        const updated = await weeklySaranaService.updateProject(req.params.id, req.body);
+        const updated = await weeklySaranaService.updateProject(req.params.id, req.body, req.user);
         res.json(updated);
     } catch (err) {
         res.status(err.statusCode || 500).json({ error: err.message });
@@ -115,10 +119,10 @@ exports.updateProject = async (req, res) => {
 
 exports.deleteProject = async (req, res) => {
     try {
-        if (!weeklySaranaService.isKabidSarana(req.user)) {
-            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana / Super Admin yang dapat menghapus Proyek Tahunan.' });
+        if (!weeklySaranaService.canCreateAnnualProject(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana, Admin Aset, atau Super Admin yang dapat menghapus Proyek Tahunan.' });
         }
-        const result = await weeklySaranaService.deleteProject(req.params.id);
+        const result = await weeklySaranaService.deleteProject(req.params.id, req.user);
         res.json(result);
     } catch (err) {
         res.status(err.statusCode || 500).json({ error: err.message });

@@ -65,8 +65,13 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
     const fallbackCanManage = ['SUPER_ADMIN', 'KABID_SARPRAS'].includes(user?.role) ||
         posLower.includes('kepala bidang sarana') ||
         posLower.includes('kabid sarpras');
+    const fallbackCanCreate = fallbackCanManage ||
+        user?.role === 'ADMIN_ASET' ||
+        posLower.includes('admin aset') ||
+        posLower.includes('manajemen aset');
     const [projects, setProjects] = useState([]);
     const [canManage, setCanManage] = useState(fallbackCanManage);
+    const [canCreate, setCanCreate] = useState(fallbackCanCreate);
     const [loading, setLoading] = useState(true);
     const [expandedIds, setExpandedIds] = useState(new Set());
     const [expandedStepIds, setExpandedStepIds] = useState(new Set());
@@ -107,6 +112,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
             const list = res.data?.projects || [];
             setProjects(list);
             setCanManage(Boolean(res.data?.canManage));
+            setCanCreate(res.data?.canCreate !== undefined ? Boolean(res.data.canCreate) : Boolean(res.data?.canManage));
             const validProjectIds = new Set(list.map((p) => p.id));
             setExpandedIds((prev) => {
                 const next = new Set();
@@ -580,10 +586,10 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                         Proyek Tahunan Bidang Sarana
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                        Kepala Bidang mengatur proyek, langkah, dan sub-langkah. Jika sebuah langkah memiliki sub-langkah, PIC staff ditunjuk di tingkat sub-langkah dan persentase langkah otomatis terakumulasi dari rata-rata sub-langkahnya.
+                        Kepala Bidang &amp; Admin Aset dapat menambahkan proyek, langkah, dan sub-langkah. Jika sebuah langkah memiliki sub-langkah, PIC staff ditunjuk di tingkat sub-langkah dan persentase langkah otomatis terakumulasi dari rata-rata sub-langkahnya.
                     </p>
                 </div>
-                {canManage && (
+                {canCreate && (
                     <button
                         type="button"
                         onClick={openCreateProject}
@@ -603,11 +609,11 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                 <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2">
                     <FolderKanban size={34} className="mx-auto text-slate-300" />
                     <p className="text-sm font-bold text-slate-600">
-                        {canManage
+                        {canCreate
                             ? 'Belum ada Proyek Tahunan yang terdaftar.'
                             : 'Belum ada tugas Proyek Tahunan yang ditugaskan kepada Anda sebagai PIC.'}
                     </p>
-                    {canManage && (
+                    {canCreate && (
                         <p className="text-xs text-slate-400">Klik tombol <b>Tambah Proyek Tahunan</b> di atas untuk mulai membuat proyek &amp; langkah kerja.</p>
                     )}
                 </div>
@@ -616,6 +622,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                     {projects.map((proj, pIdx) => {
                         const isExpanded = expandedIds.has(proj.id);
                         const acc = proj.accumulatedProgress || 0;
+                        const canManageProject = Boolean(proj.canManage ?? canManage);
                         const frameTheme = PROJECT_FRAME_THEMES[pIdx % PROJECT_FRAME_THEMES.length];
                         return (
                             <div key={proj.id} className={`bg-white rounded-2xl shadow-sm overflow-hidden transition-shadow hover:shadow-md ${frameTheme.card}`}>
@@ -674,6 +681,12 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                 <TrendingUp size={12} className="text-blue-500" />
                                                 {(proj.steps || []).length} Langkah Pekerjaan
                                             </span>
+                                            {proj.createdByName && (
+                                                <span className="flex items-center gap-1 font-medium">
+                                                    <User size={12} className="text-slate-400" />
+                                                    Dibuat oleh: <b>{proj.createdByName}</b>
+                                                </span>
+                                            )}
                                         </div>
                                     </div>
 
@@ -693,7 +706,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                         </div>
 
                                         <div className="flex items-center gap-1.5">
-                                            {canManage && (
+                                            {canManageProject && (
                                                 <>
                                                     <button
                                                         type="button"
@@ -740,7 +753,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                 const subSteps = Array.isArray(step.subSteps) ? step.subSteps : [];
                                                 const hasSubSteps = subSteps.length > 0;
                                                 const isStepExpanded = expandedStepIds.has(step.id);
-                                                const canUpdateThisStep = !hasSubSteps && (canManage || Number(step.picUserId) === Number(user?.id));
+                                                const canUpdateThisStep = !hasSubSteps && (canManageProject || Number(step.picUserId) === Number(user?.id));
                                                 return (
                                                     <div key={step.id} className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-3">
                                                         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -794,9 +807,9 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                 )}
                                                             </div>
 
-                                                            {(canUpdateThisStep || canManage || hasSubSteps) && (
+                                                            {(canUpdateThisStep || canManageProject || hasSubSteps) && (
                                                                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                                                    {(canUpdateThisStep || canManage) && (
+                                                                    {(canUpdateThisStep || canManageProject) && (
                                                                         <button
                                                                             type="button"
                                                                             onClick={() => openStartDateModal('step', step)}
@@ -838,7 +851,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                             <div className="pl-4 sm:pl-6 border-l-2 border-indigo-100 space-y-2">
                                                                 {subSteps.map((sub, subIdx) => {
                                                                     const subMeta = STEP_STATUS_BADGE[sub.status] || STEP_STATUS_BADGE.ON_PROGRESS;
-                                                                    const canUpdateSub = canManage || Number(sub.picUserId) === Number(user?.id);
+                                                                    const canUpdateSub = canManageProject || Number(sub.picUserId) === Number(user?.id);
                                                                     return (
                                                                         <div key={sub.id} className="bg-slate-50/80 rounded-xl border border-slate-200/80 p-3 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
                                                                             <div className="space-y-1 flex-1">

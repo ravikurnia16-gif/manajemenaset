@@ -444,12 +444,12 @@ const LaporanStaff = () => {
             fetchStaffList();
             setLoading(false);
         } else if (activeTab === 'proyek-tahunan' || activeTab === 'non-proyek') {
-            if (isOnlyKabidSarana || isKabid) fetchStaffList();
+            if (isOnlyKabidSarana || isKabid || isAdminAset) fetchStaffList();
             setLoading(false);
         } else {
             setLoading(false);
         }
-    }, [activeTab, selectedDate, matrixMonth, weeklyStartDate, weeklyEndDate, pdcaStartDate, pdcaEndDate, isOnlyKabidSarana, isKabid]);
+    }, [activeTab, selectedDate, matrixMonth, weeklyStartDate, weeklyEndDate, pdcaStartDate, pdcaEndDate, isOnlyKabidSarana, isKabid, isAdminAset]);
 
     // Fetch reports feed whenever filters/dates change in monitoring tab
     useEffect(() => {

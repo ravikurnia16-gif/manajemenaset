@@ -107,10 +107,25 @@ function isKabidSarana(user) {
     );
 }
 
+function isAdminAset(user) {
+    if (!user) return false;
+    const role = user.role || '';
+    const pos = (user.position || '').toLowerCase();
+    return (
+        role === 'ADMIN_ASET' ||
+        pos.includes('admin aset') ||
+        pos.includes('manajemen aset')
+    );
+}
+
+function canCreateAnnualProject(user) {
+    return isKabidSarana(user) || isAdminAset(user);
+}
+
 function isSarprasTeam(user) {
     if (!user) return false;
     if (isKabidSarana(user)) return true;
-    return user.role === 'ADMIN_ASET';
+    return isAdminAset(user);
 }
 
 /**
@@ -296,11 +311,13 @@ async function listProjects(user) {
     });
 
     const kabid = isKabidSarana(user);
+    const adminAset = isAdminAset(user);
     const uid = Number(user?.id);
 
     const mapped = projects.map((p) => {
         const accumulatedProgress = computeProjectProgress(p.steps);
-        if (kabid) {
+        const isCreatorAdminAset = adminAset && uid > 0 && Number(p.createdById) === uid;
+        if (kabid || isCreatorAdminAset) {
             const mySteps = p.steps.filter((s) =>
                 Number(s.picUserId) === uid ||
                 (Array.isArray(s.subSteps) && s.subSteps.some((sub) => Number(sub.picUserId) === uid))
@@ -313,7 +330,7 @@ async function listProjects(user) {
             };
         }
 
-        // Bagi Admin Aset / Staff: hanya muncul proyek, langkah, & sub-langkah di mana user menjadi PIC
+        // Bagi Staff (atau Admin Aset pada proyek yang dibuat user lain): hanya muncul langkah/sub-langkah di mana user menjadi PIC
         const filteredSteps = p.steps
             .map((s) => {
                 const subSteps = Array.isArray(s.subSteps) ? s.subSteps : [];
@@ -335,7 +352,7 @@ async function listProjects(user) {
         };
     });
 
-    return kabid ? mapped : mapped.filter((p) => p.status !== 'DRAFT' && p.isAssignedPic);
+    return mapped.filter((p) => kabid || p.canManage || (p.status !== 'DRAFT' && p.isAssignedPic));
 }
 
 function toYmd(val) {
@@ -522,7 +539,7 @@ async function createProject(data, user) {
     };
 }
 
-async function updateProject(projectId, data) {
+async function updateProject(projectId, data, user = null) {
     const id = parseInt(projectId, 10);
     const existing = await prisma.saranaAnnualProject.findUnique({
         where: { id },
@@ -530,6 +547,15 @@ async function updateProject(projectId, data) {
     });
     if (!existing) {
         throw Object.assign(new Error('Proyek tahunan tidak ditemukan.'), { statusCode: 404 });
+    }
+    if (user && !isKabidSarana(user)) {
+        const isCreatorAdminAset = isAdminAset(user) && Number(existing.createdById) === Number(user?.id);
+        if (!isCreatorAdminAset) {
+            throw Object.assign(
+                new Error('Hanya Kepala Bidang Sarana / Super Admin atau Admin Aset pembuat proyek yang dapat mengubah Proyek Tahunan ini.'),
+                { statusCode: 403 }
+            );
+        }
     }
 
     const { name, target, targetFinishDate, status, steps } = data;
@@ -699,8 +725,21 @@ async function updateProject(projectId, data) {
     };
 }
 
-async function deleteProject(projectId) {
+async function deleteProject(projectId, user = null) {
     const id = parseInt(projectId, 10);
+    const existing = await prisma.saranaAnnualProject.findUnique({ where: { id } });
+    if (!existing) {
+        throw Object.assign(new Error('Proyek tahunan tidak ditemukan.'), { statusCode: 404 });
+    }
+    if (user && !isKabidSarana(user)) {
+        const isCreatorAdminAset = isAdminAset(user) && Number(existing.createdById) === Number(user?.id);
+        if (!isCreatorAdminAset) {
+            throw Object.assign(
+                new Error('Hanya Kepala Bidang Sarana / Super Admin atau Admin Aset pembuat proyek yang dapat menghapus Proyek Tahunan ini.'),
+                { statusCode: 403 }
+            );
+        }
+    }
     await prisma.saranaAnnualProject.delete({ where: { id } });
     return { deleted: true };
 }
@@ -719,9 +758,10 @@ async function updateStepProgress(stepId, data, user) {
     }
 
     const kabid = isKabidSarana(user);
+    const isCreatorAdminAset = isAdminAset(user) && Number(step.project?.createdById) === Number(user?.id);
     const isPic = Number(step.picUserId) === Number(user?.id);
-    if (!kabid && !isPic) {
-        throw Object.assign(new Error('Hanya PIC yang ditunjuk atau Kepala Bidang yang dapat mengupdate progress langkah ini.'), { statusCode: 403 });
+    if (!kabid && !isCreatorAdminAset && !isPic) {
+        throw Object.assign(new Error('Hanya PIC yang ditunjuk, Admin Aset pembuat proyek, atau Kepala Bidang yang dapat mengupdate progress langkah ini.'), { statusCode: 403 });
     }
 
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? step.progressPercent, 10) || 0));
@@ -804,9 +844,10 @@ async function updateSubStepProgress(subStepId, data, user) {
     }
 
     const kabid = isKabidSarana(user);
+    const isCreatorAdminAset = isAdminAset(user) && Number(subStep.step?.project?.createdById) === Number(user?.id);
     const isPic = Number(subStep.picUserId) === Number(user?.id);
-    if (!kabid && !isPic) {
-        throw Object.assign(new Error('Hanya PIC sub-langkah yang ditunjuk atau Kepala Bidang yang dapat mengupdate progress ini.'), { statusCode: 403 });
+    if (!kabid && !isCreatorAdminAset && !isPic) {
+        throw Object.assign(new Error('Hanya PIC sub-langkah yang ditunjuk, Admin Aset pembuat proyek, atau Kepala Bidang yang dapat mengupdate progress ini.'), { statusCode: 403 });
     }
 
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? subStep.progressPercent, 10) || 0));
@@ -889,16 +930,18 @@ async function updateEstimatedStartDate(kind, targetId, estimatedStartDate, user
     const id = parseInt(targetId, 10);
     const isSub = kind === 'subStep';
     const item = isSub
-        ? await prisma.saranaProjectSubStep.findUnique({ where: { id } })
-        : await prisma.saranaProjectStep.findUnique({ where: { id } });
+        ? await prisma.saranaProjectSubStep.findUnique({ where: { id }, include: { step: { include: { project: true } } } })
+        : await prisma.saranaProjectStep.findUnique({ where: { id }, include: { project: true } });
     if (!item) {
         throw Object.assign(new Error(isSub ? 'Sub-langkah proyek tidak ditemukan.' : 'Langkah proyek tidak ditemukan.'), { statusCode: 404 });
     }
 
     const kabid = isKabidSarana(user);
+    const projectCreatorId = isSub ? item.step?.project?.createdById : item.project?.createdById;
+    const isCreatorAdminAset = isAdminAset(user) && Number(projectCreatorId) === Number(user?.id);
     const isPic = Number(item.picUserId) === Number(user?.id);
-    if (!kabid && !isPic) {
-        throw Object.assign(new Error('Hanya PIC yang ditunjuk atau Kepala Bidang yang dapat mengatur estimasi mulai kegiatan ini.'), { statusCode: 403 });
+    if (!kabid && !isCreatorAdminAset && !isPic) {
+        throw Object.assign(new Error('Hanya PIC yang ditunjuk, Admin Aset pembuat proyek, atau Kepala Bidang yang dapat mengatur estimasi mulai kegiatan ini.'), { statusCode: 403 });
     }
 
     const startYmd = toYmd(estimatedStartDate);
@@ -2172,6 +2215,8 @@ async function notifyKabidWeeklyRecap() {
 
 module.exports = {
     isKabidSarana,
+    isAdminAset,
+    canCreateAnnualProject,
     isSarprasTeam,
     getNowWIB,
     getDevClockStatus,
