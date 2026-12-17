@@ -1,8 +1,14 @@
 const express = require('express');
 const router = express.Router();
+const multer = require('multer');
 const { verifyToken } = require('../middleware/authMiddleware');
 const { handleUpload, handleBulkUpload } = require('../middleware/uploadMiddleware');
 const ctrl = require('../controllers/weeklySaranaController');
+
+const uploadMemory = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 15 * 1024 * 1024 }
+});
 
 router.use(verifyToken);
 
@@ -13,8 +19,11 @@ router.post('/dev-clock', ctrl.setDevClock);
 // Weekly reminder status for Layout banner
 router.get('/my-weekly-status', ctrl.getMyWeeklyStatus);
 
-// Proyek Tahunan & Langkah (Kabid manages projects; PIC updates step progress)
+// Proyek Tahunan & Langkah (Kabid & Admin Aset create; PIC updates step progress)
 router.get('/projects', ctrl.listProjects);
+router.get('/projects/template', ctrl.downloadProjectTemplate);
+router.post('/projects/import-preview', uploadMemory.single('file'), ctrl.previewProjectImport);
+router.post('/projects/import', uploadMemory.single('file'), ctrl.importProjects);
 router.post('/projects', ctrl.createProject);
 router.put('/projects/:id', ctrl.updateProject);
 router.delete('/projects/:id', ctrl.deleteProject);

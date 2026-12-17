@@ -129,6 +129,64 @@ exports.deleteProject = async (req, res) => {
     }
 };
 
+exports.downloadProjectTemplate = async (req, res) => {
+    try {
+        if (!weeklySaranaService.canCreateAnnualProject(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana, Admin Aset, atau Super Admin yang dapat mengunduh template Proyek Tahunan.' });
+        }
+        const buffer = await weeklySaranaService.buildAnnualProjectTemplateBuffer();
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', 'attachment; filename="Template_Proyek_Tahunan.xlsx"');
+        res.send(Buffer.from(buffer));
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.previewProjectImport = async (req, res) => {
+    try {
+        if (!weeklySaranaService.canCreateAnnualProject(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana, Admin Aset, atau Super Admin yang dapat mengimpor Proyek Tahunan.' });
+        }
+        if (!req.file?.buffer) {
+            return res.status(400).json({ error: 'File Excel (.xlsx/.xls) belum dipilih.' });
+        }
+        const preview = await weeklySaranaService.parseAnnualProjectsExcelBuffer(req.file.buffer, req.user);
+        res.json(preview);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
+exports.importProjects = async (req, res) => {
+    try {
+        if (!weeklySaranaService.canCreateAnnualProject(req.user)) {
+            return res.status(403).json({ error: 'Hanya Kepala Bidang Sarana, Admin Aset, atau Super Admin yang dapat mengimpor Proyek Tahunan.' });
+        }
+        let projectsToCreate = null;
+        if (req.file?.buffer) {
+            const parsed = await weeklySaranaService.parseAnnualProjectsExcelBuffer(req.file.buffer, req.user);
+            const invalid = parsed.projects.filter((p) => !p.valid);
+            if (invalid.length > 0) {
+                return res.status(400).json({
+                    error: `Terdapat ${invalid.length} proyek dengan data tidak valid.`,
+                    projects: parsed.projects
+                });
+            }
+            projectsToCreate = parsed.projects;
+        } else if (Array.isArray(req.body?.projects)) {
+            projectsToCreate = req.body.projects;
+        } else {
+            return res.status(400).json({ error: 'Kirim file Excel atau daftar proyek hasil pratinjau untuk diimpor.' });
+        }
+
+        const result = await weeklySaranaService.importAnnualProjectsBatch(projectsToCreate, req.user);
+        res.status(201).json(result);
+    } catch (err) {
+        res.status(err.statusCode || 500).json({ error: err.message });
+    }
+};
+
 exports.updateStepStartDate = async (req, res) => {
     try {
         const updated = await weeklySaranaService.updateStepStartDate(

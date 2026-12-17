@@ -2,6 +2,8 @@ const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 const { PrismaClient } = require('@prisma/client');
+const ExcelJS = require('exceljs');
+const xlsx = require('xlsx');
 const aiService = require('./aiService');
 const { sendMessage } = require('./whatsappService');
 
@@ -467,7 +469,7 @@ function validateProjectHierarchy({ targetFinishDate, steps = [], isDraft = fals
     }
 }
 
-async function createProject(data, user) {
+async function createProjectWithDb(db, data, user) {
     const { name, target, targetFinishDate, status = 'ON_PROGRESS', steps = [] } = data;
     const isDraft = status === 'DRAFT';
     if (!name || !String(name).trim()) {
@@ -481,7 +483,7 @@ async function createProject(data, user) {
     const kabid = isKabidSarana(user);
     const uid = Number(user?.id);
 
-    const created = await prisma.saranaAnnualProject.create({
+    const created = await db.saranaAnnualProject.create({
         data: {
             name: String(name).trim(),
             target: target ? String(target).trim() : '',
@@ -558,6 +560,615 @@ async function createProject(data, user) {
     };
 }
 
+const createProject = (data, user) => createProjectWithDb(prisma, data, user);
+
+async function listSarprasStaffCandidates() {
+    if (process.env.USE_LOCAL_STORAGE === 'true') {
+        const localData = require('./localDataStorage');
+        return localData.getStaffUsers() || [];
+    }
+    const sarprasKeywords = [
+        'manajemen aset',
+        'gudang dan logistik',
+        'kendaraan',
+        'teknisi aset',
+        'teknisi',
+        'keuangan dan administrasi',
+        'admin aset',
+        'sarana dan prasarana',
+        'kepala bidang sarana'
+    ];
+    return prisma.user.findMany({
+        where: {
+            OR: [
+                { role: 'ADMIN_ASET' },
+                { role: 'KABID_SARPRAS' },
+                { position: { contains: 'Kepala Bidang Sarana' } },
+                { position: { contains: 'Kabid Sarpras' } },
+                ...sarprasKeywords.map((kw) => ({ position: { contains: kw } }))
+            ],
+            NOT: [
+                { position: { contains: 'Kepala Bidang Pembangunan' } },
+                { position: { contains: 'Kepala Bidang Pendidikan' } },
+                { position: { equals: 'Staff Keuangan' } },
+                { position: { equals: 'Staff Keuangan / Sopir' } }
+            ]
+        },
+        select: {
+            id: true,
+            name: true,
+            username: true,
+            position: true,
+            role: true
+        },
+        orderBy: { name: 'asc' }
+    });
+}
+
+async function buildAnnualProjectTemplateBuffer() {
+    const staffUsers = await listSarprasStaffCandidates();
+    const cleanStaff = staffUsers
+        .map((u) => ({
+            name: String(u.name || u.username || '').trim(),
+            position: String(u.position || '-').trim(),
+            role: String(u.role || '-').trim()
+        }))
+        .filter((u) => u.name);
+
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'SIMAS - Bidang Sarana';
+    workbook.created = new Date();
+
+    // Sheet 1: Template Input Proyek Tahunan
+    const sheet = workbook.addWorksheet('Template_Proyek_Tahunan', {
+        views: [{ state: 'frozen', ySplit: 1 }]
+    });
+
+    sheet.columns = [
+        { header: 'Nama Proyek *', key: 'projectName', width: 32 },
+        { header: 'Target Proyek', key: 'target', width: 36 },
+        { header: 'Target Selesai Proyek (YYYY-MM-DD)', key: 'targetFinishDate', width: 24 },
+        { header: 'Status Proyek (Dropdown)', key: 'status', width: 22 },
+        { header: 'Judul Langkah *', key: 'stepTitle', width: 32 },
+        { header: 'Bobot Langkah (%)', key: 'stepWeight', width: 17 },
+        { header: 'Estimasi Mulai Langkah (YYYY-MM-DD)', key: 'stepStart', width: 24 },
+        { header: 'Target Selesai Langkah (YYYY-MM-DD)', key: 'stepFinish', width: 24 },
+        { header: 'Judul Sub-Langkah (Opsional)', key: 'subTitle', width: 32 },
+        { header: 'Bobot Sub-Langkah (%)', key: 'subWeight', width: 19 },
+        { header: 'PIC / Penanggung Jawab (Dropdown)', key: 'picName', width: 30 },
+        { header: 'Estimasi Mulai Sub-Langkah (YYYY-MM-DD)', key: 'subStart', width: 25 },
+        { header: 'Target Selesai Sub-Langkah (YYYY-MM-DD)', key: 'subFinish', width: 25 },
+        { header: 'Progress (%)', key: 'progressPercent', width: 14 }
+    ];
+
+    const headerRow = sheet.getRow(1);
+    headerRow.height = 36;
+    headerRow.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+        cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: 'FF1E40AF' }
+        };
+        cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+        cell.border = {
+            top: { style: 'thin', color: { argb: 'FF1E3A8A' } },
+            bottom: { style: 'thin', color: { argb: 'FF1E3A8A' } },
+            left: { style: 'thin', color: { argb: 'FF3B82F6' } },
+            right: { style: 'thin', color: { argb: 'FF3B82F6' } }
+        };
+    });
+
+    ['C', 'G', 'H', 'L', 'M'].forEach((colKey) => {
+        sheet.getColumn(colKey).numFmt = 'yyyy-mm-dd';
+    });
+
+    // Sheet 2: Panduan & Langkah Pengisian
+    const guideSheet = workbook.addWorksheet('Panduan_Cara_Mengisi');
+    guideSheet.columns = [
+        { header: 'Bagian / Kolom', key: 'col', width: 36 },
+        { header: 'Keterangan & Aturan Pengisian', key: 'desc', width: 88 }
+    ];
+
+    const guideTitleRow = guideSheet.getRow(1);
+    guideTitleRow.height = 30;
+    guideTitleRow.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    });
+
+    const guideRows = [
+        { col: 'LANGKAH 1 - Siapkan Baris Proyek', desc: 'Buka sheet "Template_Proyek_Tahunan". Hapus atau ubah baris [CONTOH] sesuai proyek nyata Anda.' },
+        { col: 'LANGKAH 2 - Satu Proyek Banyak Langkah', desc: 'Jika 1 proyek memiliki beberapa langkah/sub-langkah, tulis "Nama Proyek" yang SAMA PERSIS pada setiap barisnya. Kolom Target Proyek, Target Selesai Proyek, dan Status cukup diisi di baris pertama proyek tersebut (atau boleh diulang).' },
+        { col: 'LANGKAH 3 - Draft vs Aktif', desc: 'Pilih Status Proyek lewat dropdown Kolom D. Pilih "DRAFT" jika tanggal target, langkah, bobot, atau PIC belum lengkap (hanya Nama Proyek yang wajib). Pilih "ON_PROGRESS" jika proyek siap dijalankan.' },
+        { col: 'LANGKAH 4 - Langkah & Bobot 100%', desc: 'Isi "Judul Langkah" dan "Bobot Langkah (%)". Jumlah bobot seluruh langkah berbeda dalam 1 proyek aktif harus tepat 100%. Format tanggal wajib YYYY-MM-DD (mis. 2027-06-25) atau gunakan format Date Excel.' },
+        { col: 'LANGKAH 5 - Sub-Langkah (Jika Ada)', desc: 'Untuk memecah suatu langkah menjadi beberapa sub-langkah, ulangi "Nama Proyek" & "Judul Langkah" yang sama persis, lalu isi Kolom I (Judul Sub-Langkah) dan Kolom J (Bobot Sub-Langkah %). Total bobot sub-langkah per langkah induk harus tepat 100%.' },
+        { col: 'LANGKAH 6 - Dropdown Nama PIC', desc: 'Pilih "PIC / Penanggung Jawab" dari dropdown Kolom K (sumber otomatis dari sheet Referensi_PIC). Jika langkah memiliki sub-langkah, PIC dipilih di setiap baris sub-langkah. Jika belum ada PIC, kosongkan dulu.' },
+        { col: 'LANGKAH 7 - Batas Urutan Tanggal', desc: 'Estimasi Mulai tidak boleh melewati Target Selesai; Target Selesai Langkah tidak boleh melewati Target Selesai Proyek; Target Selesai Sub-Langkah tidak boleh melewati Target Selesai Langkah induk.' },
+        { col: 'LANGKAH 8 - Upload & Pratinjau Import', desc: 'Simpan file (.xlsx), lalu klik tombol "Template & Import Excel" di menu Proyek Tahunan untuk meninjau hasil baca dan mengimpor ke sistem.' },
+        { col: '', desc: '' },
+        { col: 'DAFTAR REFERENSI KOLOM (A - N)', desc: 'Ringkasan kolom pada sheet Template_Proyek_Tahunan:' },
+        { col: 'Kolom A: Nama Proyek *', desc: 'Wajib diisi. Nama yang sama persis akan digabungkan menjadi 1 proyek.' },
+        { col: 'Kolom B: Target Proyek', desc: 'Wajib jika status bukan DRAFT. Uraian target capaian proyek.' },
+        { col: 'Kolom C: Target Selesai Proyek', desc: 'Wajib jika status bukan DRAFT. Format YYYY-MM-DD.' },
+        { col: 'Kolom D: Status Proyek (Dropdown)', desc: 'Pilihan dropdown: DRAFT, ON_PROGRESS, SELESAI, DITUNDA (default ON_PROGRESS).' },
+        { col: 'Kolom E: Judul Langkah *', desc: 'Wajib jika status bukan DRAFT. Nama sama persis mengelompokkan sub-langkah di bawah langkah yang sama.' },
+        { col: 'Kolom F: Bobot Langkah (%)', desc: 'Angka 0 - 100. Total semua langkah berbeda dalam 1 proyek aktif wajib = 100.' },
+        { col: 'Kolom G - H: Estimasi Mulai & Target Langkah', desc: 'Format YYYY-MM-DD. Target Selesai Langkah wajib diisi jika proyek aktif.' },
+        { col: 'Kolom I - J: Judul & Bobot Sub-Langkah', desc: 'Opsional. Jika diisi, total bobot sub-langkah per langkah induk wajib = 100.' },
+        { col: 'Kolom K: PIC / Penanggung Jawab (Dropdown)', desc: 'Dropdown nama Staf Bidang Sarana dari sheet Referensi_PIC.' },
+        { col: 'Kolom L - M: Estimasi Mulai & Target Sub-Langkah', desc: 'Format YYYY-MM-DD. Target Selesai Sub-Langkah wajib jika ada sub-langkah pada proyek aktif.' },
+        { col: 'Kolom N: Progress (%)', desc: 'Angka 0 - 100 (opsional, default 0). Untuk non-Kabid, progress langkah/sub-langkah milik PIC lain otomatis diset 0.' }
+    ];
+    guideRows.forEach((gr, idx) => {
+        const row = guideSheet.addRow(gr);
+        row.height = idx === 8 ? 14 : 26;
+        row.eachCell((cell) => {
+            cell.alignment = { vertical: 'middle', wrapText: true };
+            if (idx <= 7) {
+                cell.font = { bold: cell.col === 1, size: 10, color: { argb: cell.col === 1 ? 'FF0F766E' : 'FF1E293B' } };
+            } else if (idx === 9) {
+                cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+            } else if (idx > 9) {
+                cell.font = { bold: cell.col === 1, size: 10 };
+            }
+        });
+    });
+
+    // Sheet 3: Referensi_PIC (Sumber Dropdown Nama PIC)
+    const refSheet = workbook.addWorksheet('Referensi_PIC');
+    refSheet.columns = [
+        { header: 'Nama PIC (Dipakai di Dropdown)', key: 'name', width: 34 },
+        { header: 'Jabatan / Posisi', key: 'position', width: 34 },
+        { header: 'Role Sistem', key: 'role', width: 20 }
+    ];
+    const refHeader = refSheet.getRow(1);
+    refHeader.height = 26;
+    refHeader.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+        cell.alignment = { vertical: 'middle' };
+    });
+
+    const picRows = cleanStaff.length > 0
+        ? cleanStaff
+        : [{ name: 'Admin Aset', position: 'Staff Aset / Admin Aset', role: 'ADMIN_ASET' }];
+    picRows.forEach((p) => refSheet.addRow(p));
+
+    // Data Validation Dropdowns on Sheet 1 (Rows 2..500)
+    const totalPicRows = picRows.length;
+    for (let r = 2; r <= 500; r++) {
+        sheet.getCell(`D${r}`).dataValidation = {
+            type: 'list',
+            allowBlank: true,
+            formulae: ['"DRAFT,ON_PROGRESS,SELESAI,DITUNDA"'],
+            showErrorMessage: true,
+            errorTitle: 'Status Tidak Valid',
+            error: 'Pilih status dari dropdown: DRAFT, ON_PROGRESS, SELESAI, atau DITUNDA.'
+        };
+        sheet.getCell(`K${r}`).dataValidation = {
+            type: 'list',
+            allowBlank: true,
+            formulae: [`Referensi_PIC!$A$2:$A$${totalPicRows + 1}`],
+            showErrorMessage: true,
+            errorTitle: 'Nama PIC Tidak Sesuai Daftar',
+            error: 'Pilih nama PIC dari dropdown (lihat daftar pada sheet Referensi_PIC).'
+        };
+        ['F', 'J', 'N'].forEach((colLetter) => {
+            sheet.getCell(`${colLetter}${r}`).dataValidation = {
+                type: 'whole',
+                operator: 'between',
+                allowBlank: true,
+                formulae: [0, 100],
+                showErrorMessage: true,
+                errorTitle: 'Angka Tidak Valid',
+                error: 'Isi angka bulat antara 0 sampai 100.'
+            };
+        });
+    }
+
+    // Add realistic sample rows so structure & dropdowns are immediately clear
+    const firstPic = picRows[0]?.name || '';
+    const secondPic = picRows[1]?.name || firstPic;
+    const sampleRows = [
+        {
+            projectName: '[CONTOH] Penataan & Digitalisasi Gudang Aset',
+            target: 'Seluruh barang gudang terinventarisasi, berlabel QR, dan tertata per zona',
+            targetFinishDate: '2027-06-25',
+            status: 'ON_PROGRESS',
+            stepTitle: 'Inventarisasi & Pelabelan Barang',
+            stepWeight: 40,
+            stepStart: '2027-01-10',
+            stepFinish: '2027-02-28',
+            subTitle: '',
+            subWeight: '',
+            picName: firstPic,
+            subStart: '',
+            subFinish: '',
+            progressPercent: 0
+        },
+        {
+            projectName: '[CONTOH] Penataan & Digitalisasi Gudang Aset',
+            target: '',
+            targetFinishDate: '',
+            status: '',
+            stepTitle: 'Renovasi Rak & Penataan Zona',
+            stepWeight: 60,
+            stepStart: '2027-03-01',
+            stepFinish: '2027-06-25',
+            subTitle: 'Pengadaan Rak Besi Heavy Duty',
+            subWeight: 50,
+            picName: firstPic,
+            subStart: '2027-03-01',
+            subFinish: '2027-04-15',
+            progressPercent: 0
+        },
+        {
+            projectName: '[CONTOH] Penataan & Digitalisasi Gudang Aset',
+            target: '',
+            targetFinishDate: '',
+            status: '',
+            stepTitle: 'Renovasi Rak & Penataan Zona',
+            stepWeight: '',
+            stepStart: '',
+            stepFinish: '',
+            subTitle: 'Pemasangan Rak & Klasifikasi Barang',
+            subWeight: 50,
+            picName: secondPic,
+            subStart: '2027-04-16',
+            subFinish: '2027-06-25',
+            progressPercent: 0
+        },
+        {
+            projectName: '[CONTOH DRAFT] Pengadaan CCTV Area Parkir',
+            target: 'Menambah titik pantau CCTV di area parkir timur',
+            targetFinishDate: '',
+            status: 'DRAFT',
+            stepTitle: 'Survey Titik Kamera (Tanggal & PIC menyusul)',
+            stepWeight: '',
+            stepStart: '',
+            stepFinish: '',
+            subTitle: '',
+            subWeight: '',
+            picName: '',
+            subStart: '',
+            subFinish: '',
+            progressPercent: ''
+        }
+    ];
+    sampleRows.forEach((sr) => {
+        const added = sheet.addRow(sr);
+        added.eachCell({ includeEmpty: true }, (c) => {
+            c.font = { size: 10, color: { argb: 'FF475569' } };
+            c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEFCE8' } };
+        });
+    });
+
+    return workbook.xlsx.writeBuffer();
+}
+
+function extractExcelCellText(rawVal) {
+    if (rawVal === null || rawVal === undefined) return '';
+    if (rawVal instanceof Date) {
+        return !isNaN(rawVal.getTime()) ? rawVal.toISOString().slice(0, 10) : '';
+    }
+    if (typeof rawVal === 'object') {
+        if (rawVal.result !== undefined) return extractExcelCellText(rawVal.result);
+        if (Array.isArray(rawVal.richText)) {
+            return rawVal.richText.map((r) => r.text || '').join('').trim();
+        }
+        if (rawVal.text !== undefined) return String(rawVal.text).trim();
+    }
+    return String(rawVal).trim();
+}
+
+function parseExcelDateYmd(rawVal) {
+    if (rawVal === null || rawVal === undefined || rawVal === '') return '';
+    if (rawVal instanceof Date) {
+        return !isNaN(rawVal.getTime()) ? rawVal.toISOString().slice(0, 10) : '';
+    }
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 20000) {
+        const d = new Date(Math.round((rawVal - 25569) * 86400 * 1000));
+        return !isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : '';
+    }
+    const str = extractExcelCellText(rawVal);
+    if (!str) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    if (/^\d{4}\/\d{1,2}\/\d{1,2}$/.test(str)) {
+        const [y, m, d] = str.split('/');
+        return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    }
+    const dmy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmy) {
+        const [, dd, mm, yyyy] = dmy;
+        return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    }
+    const parsed = new Date(str);
+    return !isNaN(parsed.getTime()) ? parsed.toISOString().slice(0, 10) : '';
+}
+
+function normalizeColHeader(h) {
+    return String(h || '')
+        .toLowerCase()
+        .replace(/\(.*?\)/g, ' ')
+        .replace(/\*/g, ' ')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+}
+
+async function parseAnnualProjectsExcelBuffer(fileBuffer, user) {
+    if (!fileBuffer || fileBuffer.length === 0) {
+        throw Object.assign(new Error('File Excel kosong atau tidak dapat dibaca.'), { statusCode: 400 });
+    }
+
+    let tableRows = [];
+    try {
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(fileBuffer);
+        const ws =
+            wb.getWorksheet('Template_Proyek_Tahunan') ||
+            wb.worksheets.find((s) => !['Panduan_Cara_Mengisi', 'Referensi_PIC'].includes(s.name)) ||
+            wb.worksheets[0];
+
+        if (ws && ws.rowCount >= 2) {
+            const headers = [];
+            ws.getRow(1).eachCell({ includeEmpty: true }, (cell, colNum) => {
+                headers[colNum] = extractExcelCellText(cell.value);
+            });
+            for (let r = 2; r <= ws.rowCount; r++) {
+                const row = ws.getRow(r);
+                const obj = {};
+                let hasAny = false;
+                for (let c = 1; c < headers.length; c++) {
+                    const key = headers[c];
+                    if (!key) continue;
+                    const cellVal = row.getCell(c).value;
+                    if (cellVal !== null && cellVal !== undefined && extractExcelCellText(cellVal) !== '') {
+                        hasAny = true;
+                    }
+                    obj[key] = cellVal;
+                }
+                if (hasAny) tableRows.push({ rowNum: r, obj });
+            }
+        }
+    } catch {
+        const wb = xlsx.read(fileBuffer, { type: 'buffer', cellDates: false });
+        const targetSheet =
+            wb.SheetNames.find((n) => n === 'Template_Proyek_Tahunan') ||
+            wb.SheetNames.find((n) => !['Panduan_Cara_Mengisi', 'Referensi_PIC'].includes(n)) ||
+            wb.SheetNames[0];
+        const rawList = targetSheet ? xlsx.utils.sheet_to_json(wb.Sheets[targetSheet], { defval: '' }) : [];
+        tableRows = rawList.map((obj, idx) => ({ rowNum: idx + 2, obj }));
+    }
+
+    if (tableRows.length === 0) {
+        throw Object.assign(new Error('File Excel tidak berisi baris data proyek pada sheet template.'), { statusCode: 400 });
+    }
+
+    const staffUsers = await listSarprasStaffCandidates();
+    const staffMap = new Map();
+    for (const u of staffUsers) {
+        const displayName = String(u.name || u.username || '').trim();
+        if (!displayName) continue;
+        const record = { id: Number(u.id), name: displayName };
+        staffMap.set(displayName.toLowerCase(), record);
+        if (u.username) staffMap.set(String(u.username).trim().toLowerCase(), record);
+    }
+
+    const resolvePic = (rawPic) => {
+        const txt = extractExcelCellText(rawPic);
+        if (!txt) return { picUserId: null, picName: '', unresolved: false };
+        const clean = txt.replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+        const hit = staffMap.get(txt.toLowerCase()) || staffMap.get(clean);
+        if (hit) return { picUserId: hit.id, picName: hit.name, unresolved: false };
+        return { picUserId: null, picName: txt, unresolved: true };
+    };
+
+    const getFieldVal = (obj, candidates) => {
+        for (const [rawKey, val] of Object.entries(obj || {})) {
+            const norm = normalizeColHeader(rawKey);
+            if (candidates.includes(norm)) return val;
+        }
+        return '';
+    };
+
+    const VALID_PROJECT_STATUSES = new Set(['DRAFT', 'ON_PROGRESS', 'SELESAI', 'DITUNDA']);
+    const projectMap = new Map();
+    const globalWarnings = [];
+
+    for (const { rowNum, obj } of tableRows) {
+        const projectName = extractExcelCellText(getFieldVal(obj, ['nama proyek']));
+        if (!projectName) {
+            globalWarnings.push(`Baris ${rowNum}: Dilewati karena kolom "Nama Proyek" kosong.`);
+            continue;
+        }
+
+        const targetRaw = extractExcelCellText(getFieldVal(obj, ['target proyek']));
+        const targetFinishRaw = parseExcelDateYmd(getFieldVal(obj, ['target selesai proyek']));
+        const statusRaw = extractExcelCellText(getFieldVal(obj, ['status proyek'])).toUpperCase().replace(/\s+/g, '_');
+
+        const stepTitle = extractExcelCellText(getFieldVal(obj, ['judul langkah']));
+        const stepWeightRaw = getFieldVal(obj, ['bobot langkah']);
+        const stepStartRaw = parseExcelDateYmd(getFieldVal(obj, ['estimasi mulai langkah']));
+        const stepFinishRaw = parseExcelDateYmd(getFieldVal(obj, ['target selesai langkah']));
+
+        const subTitle = extractExcelCellText(getFieldVal(obj, ['judul sub langkah']));
+        const subWeightRaw = getFieldVal(obj, ['bobot sub langkah']);
+        const picRaw = getFieldVal(obj, ['pic penanggung jawab', 'pic', 'penanggung jawab']);
+        const subStartRaw = parseExcelDateYmd(getFieldVal(obj, ['estimasi mulai sub langkah']));
+        const subFinishRaw = parseExcelDateYmd(getFieldVal(obj, ['target selesai sub langkah']));
+        const progressRaw = getFieldVal(obj, ['progress']);
+
+        const projKey = projectName.toLowerCase();
+        if (!projectMap.has(projKey)) {
+            projectMap.set(projKey, {
+                name: projectName,
+                target: targetRaw || '',
+                targetFinishDate: targetFinishRaw || '',
+                status: VALID_PROJECT_STATUSES.has(statusRaw) ? statusRaw : 'ON_PROGRESS',
+                steps: [],
+                stepMap: new Map(),
+                warnings: [],
+                rowNumbers: []
+            });
+        }
+
+        const proj = projectMap.get(projKey);
+        proj.rowNumbers.push(rowNum);
+        if (!proj.target && targetRaw) proj.target = targetRaw;
+        if (!proj.targetFinishDate && targetFinishRaw) proj.targetFinishDate = targetFinishRaw;
+        if (VALID_PROJECT_STATUSES.has(statusRaw) && proj.status === 'ON_PROGRESS' && statusRaw !== 'ON_PROGRESS') {
+            proj.status = statusRaw;
+        }
+
+        if (!stepTitle) continue;
+
+        const stepKey = stepTitle.toLowerCase();
+        if (!proj.stepMap.has(stepKey)) {
+            const picInfo = subTitle ? { picUserId: null, picName: '', unresolved: false } : resolvePic(picRaw);
+            if (!subTitle && picInfo.unresolved) {
+                proj.warnings.push(`Baris ${rowNum}: PIC "${picInfo.picName}" belum cocok dengan daftar Staf Sarpras (kosongkan/pilih ulang nanti).`);
+            }
+            const pctNum = subTitle ? 0 : Math.min(100, Math.max(0, parseInt(progressRaw || 0, 10) || 0));
+            const stepObj = {
+                title: stepTitle,
+                picUserId: picInfo.picUserId ? String(picInfo.picUserId) : '',
+                picName: picInfo.picName || '',
+                estimatedStartDate: stepStartRaw || '',
+                estimatedFinishDate: stepFinishRaw || '',
+                weightPercent: Math.min(100, Math.max(0, parseInt(stepWeightRaw || 0, 10) || 0)),
+                progressPercent: pctNum,
+                status: pctNum >= 100 ? 'SELESAI' : pctNum > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI',
+                subSteps: []
+            };
+            proj.stepMap.set(stepKey, stepObj);
+            proj.steps.push(stepObj);
+        } else {
+            const stepObj = proj.stepMap.get(stepKey);
+            if (!stepObj.weightPercent && stepWeightRaw !== '') {
+                stepObj.weightPercent = Math.min(100, Math.max(0, parseInt(stepWeightRaw || 0, 10) || 0));
+            }
+            if (!stepObj.estimatedStartDate && stepStartRaw) stepObj.estimatedStartDate = stepStartRaw;
+            if (!stepObj.estimatedFinishDate && stepFinishRaw) stepObj.estimatedFinishDate = stepFinishRaw;
+        }
+
+        if (subTitle) {
+            const parentStep = proj.stepMap.get(stepKey);
+            parentStep.picUserId = '';
+            parentStep.picName = '';
+            const picInfo = resolvePic(picRaw);
+            if (picInfo.unresolved) {
+                proj.warnings.push(`Baris ${rowNum}: PIC "${picInfo.picName}" belum cocok dengan daftar Staf Sarpras (kosongkan/pilih ulang nanti).`);
+            }
+            const pctNum = Math.min(100, Math.max(0, parseInt(progressRaw || 0, 10) || 0));
+            parentStep.subSteps.push({
+                title: subTitle,
+                picUserId: picInfo.picUserId ? String(picInfo.picUserId) : '',
+                picName: picInfo.picName || '',
+                estimatedStartDate: subStartRaw || '',
+                estimatedFinishDate: subFinishRaw || '',
+                weightPercent: Math.min(100, Math.max(0, parseInt(subWeightRaw || 0, 10) || 0)),
+                progressPercent: pctNum,
+                status: pctNum >= 100 ? 'SELESAI' : pctNum > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'
+            });
+        }
+    }
+
+    const kabid = isKabidSarana(user);
+    const uid = Number(user?.id);
+
+    const projects = Array.from(projectMap.values()).map(({ stepMap, ...proj }) => {
+        const isDraft = proj.status === 'DRAFT';
+        const isSample = /^\[contoh/i.test(proj.name);
+        if (isSample) {
+            proj.warnings.unshift('Terdeteksi sebagai baris [CONTOH] bawaan template.');
+        }
+
+        // Enforce progress=0 for non-Kabid on steps/sub-steps they are not PIC of
+        const sanitizedSteps = proj.steps.map((s) => {
+            const hasSub = Array.isArray(s.subSteps) && s.subSteps.length > 0;
+            const cleanSubs = (s.subSteps || []).map((sub) => {
+                const allowSub = kabid || (uid > 0 && Number(sub.picUserId) === uid);
+                const pct = allowSub ? sub.progressPercent : 0;
+                return {
+                    ...sub,
+                    progressPercent: pct,
+                    status: pct >= 100 ? 'SELESAI' : pct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'
+                };
+            });
+            const allowStep = !hasSub && (kabid || (uid > 0 && Number(s.picUserId) === uid));
+            const stepPct = hasSub ? computeProjectProgress(cleanSubs) : (allowStep ? s.progressPercent : 0);
+            return {
+                ...s,
+                progressPercent: stepPct,
+                status: stepPct >= 100 ? 'SELESAI' : stepPct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI',
+                subSteps: cleanSubs
+            };
+        });
+
+        const validationErrors = [];
+        if (!isDraft && !String(proj.target || '').trim()) {
+            validationErrors.push('Target proyek wajib diisi (atau ubah Status Proyek ke DRAFT).');
+        }
+        try {
+            validateProjectHierarchy({
+                targetFinishDate: proj.targetFinishDate,
+                steps: sanitizedSteps,
+                isDraft
+            });
+        } catch (valErr) {
+            validationErrors.push(valErr.message);
+        }
+
+        return {
+            name: proj.name,
+            target: proj.target,
+            targetFinishDate: proj.targetFinishDate,
+            status: proj.status,
+            steps: sanitizedSteps,
+            isSample,
+            valid: validationErrors.length === 0,
+            errors: validationErrors,
+            warnings: Array.from(new Set(proj.warnings)),
+            rowNumbers: proj.rowNumbers
+        };
+    });
+
+    if (projects.length === 0) {
+        throw Object.assign(new Error('Tidak ada proyek valid yang ditemukan di dalam file Excel.'), { statusCode: 400 });
+    }
+
+    return {
+        projects,
+        globalWarnings,
+        totalRows: tableRows.length,
+        validCount: projects.filter((p) => p.valid).length,
+        invalidCount: projects.filter((p) => !p.valid).length
+    };
+}
+
+async function importAnnualProjectsBatch(projectsInput = [], user) {
+    if (!Array.isArray(projectsInput) || projectsInput.length === 0) {
+        throw Object.assign(new Error('Pilih minimal 1 proyek valid untuk diimpor.'), { statusCode: 400 });
+    }
+
+    const createdList = await prisma.$transaction(async (tx) => {
+        const out = [];
+        for (const proj of projectsInput) {
+            const created = await createProjectWithDb(tx, proj, user);
+            out.push(created);
+        }
+        return out;
+    });
+
+    return {
+        createdCount: createdList.length,
+        projects: createdList
+    };
+}
+
 async function updateProject(projectId, data, user = null) {
     const id = parseInt(projectId, 10);
     const existing = await prisma.saranaAnnualProject.findUnique({
@@ -615,16 +1226,23 @@ async function updateProject(projectId, data, user = null) {
             const kabid = isKabidSarana(user);
             const uid = Number(user?.id);
             const existingStepById = new Map((existing.steps || []).map((st) => [st.id, st]));
+            const existingSubById = new Map(
+                (existing.steps || []).flatMap((st) => st.subSteps || []).map((sb) => [sb.id, sb])
+            );
 
-            const incomingIds = steps.filter((s) => s.id).map((s) => parseInt(s.id, 10));
-            // Delete steps removed by creator/Kabid
-            await tx.saranaProjectStep.deleteMany({
+            // 1. Delete sub-steps that are no longer present anywhere in the project
+            const allIncomingSubIds = steps
+                .flatMap((s) => (Array.isArray(s?.subSteps) ? s.subSteps : []))
+                .filter((sub) => sub && sub.id && String(sub.title || '').trim())
+                .map((sub) => parseInt(sub.id, 10));
+            await tx.saranaProjectSubStep.deleteMany({
                 where: {
-                    projectId: id,
-                    ...(incomingIds.length > 0 ? { id: { notIn: incomingIds } } : {})
+                    step: { projectId: id },
+                    ...(allIncomingSubIds.length > 0 ? { id: { notIn: allIncomingSubIds } } : {})
                 }
             });
 
+            // 2. Upsert incoming steps & reparent/upsert sub-steps BEFORE deleting removed steps
             for (let idx = 0; idx < steps.length; idx++) {
                 const s = steps[idx];
                 if (!s || !String(s.title || '').trim()) continue;
@@ -674,16 +1292,6 @@ async function updateProject(projectId, data, user = null) {
                     targetStepId = createdStep.id;
                 }
 
-                // Sync sub-steps for this step
-                const existingSubById = new Map(((prevStep && prevStep.subSteps) || []).map((sb) => [sb.id, sb]));
-                const incomingSubIds = validSubSteps.filter((sub) => sub.id).map((sub) => parseInt(sub.id, 10));
-                await tx.saranaProjectSubStep.deleteMany({
-                    where: {
-                        stepId: targetStepId,
-                        ...(incomingSubIds.length > 0 ? { id: { notIn: incomingSubIds } } : {})
-                    }
-                });
-
                 for (let sIdx = 0; sIdx < validSubSteps.length; sIdx++) {
                     const sub = validSubSteps[sIdx];
                     const subIdParsed = sub.id ? parseInt(sub.id, 10) : null;
@@ -692,6 +1300,7 @@ async function updateProject(projectId, data, user = null) {
                     const canUpdateSubPct = kabid || (uid > 0 && (prevSub ? Number(prevSub.picUserId) === uid : nextSubPicId === uid));
 
                     const subPayload = {
+                        stepId: targetStepId,
                         subStepOrder: sIdx + 1,
                         title: String(sub.title).trim(),
                         picUserId: nextSubPicId,
@@ -711,17 +1320,20 @@ async function updateProject(projectId, data, user = null) {
                             : (!prevSub ? { status: 'BELUM_MULAI' } : {}))
                     };
 
-                    if (subIdParsed) {
+                    if (subIdParsed && prevSub) {
                         await tx.saranaProjectSubStep.update({
                             where: { id: subIdParsed },
                             data: subPayload
                         });
+                        if (Number(prevSub.stepId) !== Number(targetStepId)) {
+                            await tx.saranaProjectStepLog.updateMany({
+                                where: { subStepId: subIdParsed },
+                                data: { stepId: targetStepId }
+                            });
+                        }
                     } else {
                         await tx.saranaProjectSubStep.create({
-                            data: {
-                                stepId: targetStepId,
-                                ...subPayload
-                            }
+                            data: subPayload
                         });
                     }
                 }
@@ -739,6 +1351,17 @@ async function updateProject(projectId, data, user = null) {
                     });
                 }
             }
+
+            // 3. Delete removed steps last so reparented sub-steps are not cascade-deleted
+            const incomingIds = steps
+                .filter((s) => s && s.id && String(s.title || '').trim())
+                .map((s) => parseInt(s.id, 10));
+            await tx.saranaProjectStep.deleteMany({
+                where: {
+                    projectId: id,
+                    ...(incomingIds.length > 0 ? { id: { notIn: incomingIds } } : {})
+                }
+            });
         }
 
         return tx.saranaAnnualProject.findUnique({
@@ -2261,6 +2884,9 @@ module.exports = {
     createProject,
     updateProject,
     deleteProject,
+    buildAnnualProjectTemplateBuffer,
+    parseAnnualProjectsExcelBuffer,
+    importAnnualProjectsBatch,
     updateStepProgress,
     updateSubStepProgress,
     updateStepStartDate,

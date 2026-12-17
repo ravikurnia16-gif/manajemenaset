@@ -1,12 +1,14 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
     FolderKanban, Plus, Edit3, Trash2, CheckCircle2, User,
     Calendar, Loader2, Save, X, ChevronDown, ChevronUp, TrendingUp, CornerDownRight,
-    Camera, History
+    Camera, History, BarChart3, List, GripVertical, FileSpreadsheet
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import api from '../../../lib/axios';
 import { getMediaUrl } from '../../../lib/media';
+import ProjectTimelineCalendar from './ProjectTimelineCalendar';
+import ProjectImportTemplateModal from './ProjectImportTemplateModal';
 
 const STEP_STATUS_BADGE = {
     BELUM_MULAI: { label: 'Belum Mulai', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
@@ -21,42 +23,66 @@ const PROJECT_FRAME_THEMES = [
         headerBg: 'bg-gradient-to-r from-blue-50/60 via-white to-white hover:from-blue-50/90',
         divider: 'border-t-2 border-blue-200/80',
         numBadge: 'bg-blue-600 text-white shadow-2xs',
-        progressBar: 'bg-blue-600'
+        progressBar: 'bg-blue-600',
+        dot: 'bg-blue-600',
+        barTrack: 'bg-blue-50 border-blue-300 text-blue-900',
+        barFill: 'bg-blue-600/25',
+        barAccent: 'bg-blue-600 text-white'
     },
     {
         card: 'border-2 border-emerald-200 border-l-[6px] border-l-emerald-600',
         headerBg: 'bg-gradient-to-r from-emerald-50/60 via-white to-white hover:from-emerald-50/90',
         divider: 'border-t-2 border-emerald-200/80',
         numBadge: 'bg-emerald-600 text-white shadow-2xs',
-        progressBar: 'bg-emerald-600'
+        progressBar: 'bg-emerald-600',
+        dot: 'bg-emerald-600',
+        barTrack: 'bg-emerald-50 border-emerald-300 text-emerald-900',
+        barFill: 'bg-emerald-600/25',
+        barAccent: 'bg-emerald-600 text-white'
     },
     {
         card: 'border-2 border-violet-200 border-l-[6px] border-l-violet-600',
         headerBg: 'bg-gradient-to-r from-violet-50/60 via-white to-white hover:from-violet-50/90',
         divider: 'border-t-2 border-violet-200/80',
         numBadge: 'bg-violet-600 text-white shadow-2xs',
-        progressBar: 'bg-violet-600'
+        progressBar: 'bg-violet-600',
+        dot: 'bg-violet-600',
+        barTrack: 'bg-violet-50 border-violet-300 text-violet-900',
+        barFill: 'bg-violet-600/25',
+        barAccent: 'bg-violet-600 text-white'
     },
     {
         card: 'border-2 border-amber-200 border-l-[6px] border-l-amber-500',
         headerBg: 'bg-gradient-to-r from-amber-50/60 via-white to-white hover:from-amber-50/90',
         divider: 'border-t-2 border-amber-200/80',
         numBadge: 'bg-amber-600 text-white shadow-2xs',
-        progressBar: 'bg-amber-500'
+        progressBar: 'bg-amber-500',
+        dot: 'bg-amber-500',
+        barTrack: 'bg-amber-50 border-amber-300 text-amber-900',
+        barFill: 'bg-amber-500/25',
+        barAccent: 'bg-amber-600 text-white'
     },
     {
         card: 'border-2 border-teal-200 border-l-[6px] border-l-teal-600',
         headerBg: 'bg-gradient-to-r from-teal-50/60 via-white to-white hover:from-teal-50/90',
         divider: 'border-t-2 border-teal-200/80',
         numBadge: 'bg-teal-600 text-white shadow-2xs',
-        progressBar: 'bg-teal-600'
+        progressBar: 'bg-teal-600',
+        dot: 'bg-teal-600',
+        barTrack: 'bg-teal-50 border-teal-300 text-teal-900',
+        barFill: 'bg-teal-600/25',
+        barAccent: 'bg-teal-600 text-white'
     },
     {
         card: 'border-2 border-rose-200 border-l-[6px] border-l-rose-500',
         headerBg: 'bg-gradient-to-r from-rose-50/60 via-white to-white hover:from-rose-50/90',
         divider: 'border-t-2 border-rose-200/80',
         numBadge: 'bg-rose-600 text-white shadow-2xs',
-        progressBar: 'bg-rose-500'
+        progressBar: 'bg-rose-500',
+        dot: 'bg-rose-500',
+        barTrack: 'bg-rose-50 border-rose-300 text-rose-900',
+        barFill: 'bg-rose-500/25',
+        barAccent: 'bg-rose-600 text-white'
     }
 ];
 
@@ -70,9 +96,10 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
         posLower.includes('admin aset') ||
         posLower.includes('manajemen aset');
     const [projects, setProjects] = useState([]);
-    const [canManage, setCanManage] = useState(fallbackCanManage);
     const [canCreate, setCanCreate] = useState(fallbackCanCreate);
     const [loading, setLoading] = useState(true);
+    const [viewMode, setViewMode] = useState('list'); // 'list' | 'timeline'
+    const [showImportModal, setShowImportModal] = useState(false);
     const [expandedIds, setExpandedIds] = useState(new Set());
     const [expandedStepIds, setExpandedStepIds] = useState(new Set());
     const [expandedLogs, setExpandedLogs] = useState({});
@@ -105,13 +132,19 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
     const [startDateValue, setStartDateValue] = useState('');
     const [savingStartDate, setSavingStartDate] = useState(false);
 
+    // Drag & Drop state for reordering Steps & Sub-Steps in modal
+    const [dragState, setDragState] = useState(null);
+    const [dropTarget, setDropTarget] = useState(null);
+    const dragStateRef = useRef(null);
+    const dndSeqRef = useRef(1);
+    const nextDndKey = () => `dnd-${dndSeqRef.current++}`;
+
     const fetchProjects = useCallback(async () => {
         setLoading(true);
         try {
             const res = await api.get('/weekly-sarana/projects');
             const list = res.data?.projects || [];
             setProjects(list);
-            setCanManage(Boolean(res.data?.canManage));
             setCanCreate(res.data?.canCreate !== undefined ? Boolean(res.data.canCreate) : Boolean(res.data?.canManage));
             const validProjectIds = new Set(list.map((p) => p.id));
             setExpandedIds((prev) => {
@@ -166,7 +199,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
             target: '',
             targetFinishDate: '',
             status: 'ON_PROGRESS',
-            steps: [{ title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }]
+            steps: [{ _key: nextDndKey(), title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }]
         });
         setShowProjectModal(true);
     };
@@ -180,6 +213,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
             targetFinishDate: proj.targetFinishDate ? dayjs(proj.targetFinishDate).format('YYYY-MM-DD') : '',
             status: proj.status || 'ON_PROGRESS',
             steps: (proj.steps || []).map((s) => ({
+                _key: `step-${s.id}`,
                 id: s.id,
                 title: s.title || '',
                 picUserId: s.picUserId ? String(s.picUserId) : '',
@@ -190,6 +224,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                 progressPercent: s.progressPercent || 0,
                 status: s.status || 'ON_PROGRESS',
                 subSteps: (s.subSteps || []).map((sub) => ({
+                    _key: `sub-${sub.id}`,
                     id: sub.id,
                     title: sub.title || '',
                     picUserId: sub.picUserId ? String(sub.picUserId) : '',
@@ -210,7 +245,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
             ...prev,
             steps: [
                 ...prev.steps,
-                { title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }
+                { _key: nextDndKey(), title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI', subSteps: [] }
             ]
         }));
     };
@@ -245,7 +280,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                 picName: '',
                 subSteps: [
                     ...currentSubs,
-                    { title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI' }
+                    { _key: nextDndKey(), title: '', picUserId: '', picName: '', estimatedStartDate: '', estimatedFinishDate: '', weightPercent: 0, progressPercent: 0, status: 'BELUM_MULAI' }
                 ]
             };
             return { ...prev, steps: nextSteps };
@@ -273,6 +308,56 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
             nextSteps[stepIdx] = { ...nextSteps[stepIdx], subSteps: nextSubs };
             return { ...prev, steps: nextSteps };
         });
+    };
+
+    const handleMoveStep = (fromIdx, toIdx) => {
+        if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+        setProjectForm((prev) => {
+            const nextSteps = [...(prev.steps || [])];
+            if (fromIdx >= nextSteps.length || toIdx >= nextSteps.length) return prev;
+            const [moved] = nextSteps.splice(fromIdx, 1);
+            nextSteps.splice(toIdx, 0, moved);
+            return { ...prev, steps: nextSteps };
+        });
+    };
+
+    const handleMoveSubStep = (fromStepIdx, fromSubIdx, toStepIdx, toSubIdx = null) => {
+        if (fromStepIdx === toStepIdx && fromSubIdx === toSubIdx) return;
+        setProjectForm((prev) => {
+            const nextSteps = [...(prev.steps || [])];
+            if (!nextSteps[fromStepIdx] || !nextSteps[toStepIdx]) return prev;
+            const srcSubs = [...(nextSteps[fromStepIdx].subSteps || [])];
+            if (fromSubIdx < 0 || fromSubIdx >= srcSubs.length) return prev;
+            const [moved] = srcSubs.splice(fromSubIdx, 1);
+
+            if (fromStepIdx === toStepIdx) {
+                const destIdx = toSubIdx !== null && toSubIdx !== undefined
+                    ? Math.max(0, Math.min(toSubIdx, srcSubs.length))
+                    : srcSubs.length;
+                srcSubs.splice(destIdx, 0, moved);
+                nextSteps[fromStepIdx] = { ...nextSteps[fromStepIdx], subSteps: srcSubs };
+            } else {
+                const destSubs = [...(nextSteps[toStepIdx].subSteps || [])];
+                const destIdx = toSubIdx !== null && toSubIdx !== undefined
+                    ? Math.max(0, Math.min(toSubIdx, destSubs.length))
+                    : destSubs.length;
+                destSubs.splice(destIdx, 0, moved);
+                nextSteps[fromStepIdx] = { ...nextSteps[fromStepIdx], subSteps: srcSubs };
+                nextSteps[toStepIdx] = {
+                    ...nextSteps[toStepIdx],
+                    picUserId: '',
+                    picName: '',
+                    subSteps: destSubs
+                };
+            }
+            return { ...prev, steps: nextSteps };
+        });
+    };
+
+    const clearDndState = () => {
+        dragStateRef.current = null;
+        setDragState(null);
+        setDropTarget(null);
     };
 
     const handleSaveProject = async (e, forceDraft = false) => {
@@ -579,25 +664,61 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
     return (
         <div className="space-y-4">
             {/* Header Banner */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
                     <h2 className="text-base sm:text-lg font-black text-slate-800 flex items-center gap-2">
                         <FolderKanban size={20} className="text-blue-600" />
                         Proyek Tahunan Bidang Sarana
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                        Kepala Bidang &amp; Admin Aset dapat menambahkan proyek, langkah, dan sub-langkah. Jika sebuah langkah memiliki sub-langkah, PIC staff ditunjuk di tingkat sub-langkah dan persentase langkah otomatis terakumulasi dari rata-rata sub-langkahnya.
+                        Kepala Bidang &amp; Admin Aset dapat menambahkan proyek, langkah, dan sub-langkah. Gunakan mode <b>Timeline Kalender PIC</b> untuk melihat grafik batang jadwal kerja masing-masing penanggung jawab.
                     </p>
                 </div>
-                {canCreate && (
-                    <button
-                        type="button"
-                        onClick={openCreateProject}
-                        className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer shrink-0"
-                    >
-                        <Plus size={15} /> Tambah Proyek Tahunan
-                    </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200">
+                        <button
+                            type="button"
+                            onClick={() => setViewMode('list')}
+                            className={`px-3 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                                viewMode === 'list'
+                                    ? 'bg-white text-blue-700 shadow-sm'
+                                    : 'text-slate-600 hover:text-slate-800'
+                            }`}
+                        >
+                            <List size={14} /> Daftar Proyek
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setViewMode('timeline')}
+                            className={`px-3 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                                viewMode === 'timeline'
+                                    ? 'bg-blue-600 text-white shadow-sm'
+                                    : 'text-slate-600 hover:text-slate-800'
+                            }`}
+                        >
+                            <BarChart3 size={14} /> Timeline Kalender PIC
+                        </button>
+                    </div>
+                    {canCreate && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => setShowImportModal(true)}
+                                className="px-3.5 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+                                title="Unduh template Excel (dengan panduan & dropdown PIC) serta import proyek"
+                            >
+                                <FileSpreadsheet size={15} /> Template &amp; Import Excel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={openCreateProject}
+                                className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+                            >
+                                <Plus size={15} /> Tambah Proyek Tahunan
+                            </button>
+                        </>
+                    )}
+                </div>
             </div>
 
             {loading ? (
@@ -617,6 +738,15 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                         <p className="text-xs text-slate-400">Klik tombol <b>Tambah Proyek Tahunan</b> di atas untuk mulai membuat proyek &amp; langkah kerja.</p>
                     )}
                 </div>
+            ) : viewMode === 'timeline' ? (
+                <ProjectTimelineCalendar
+                    projects={projects}
+                    user={user}
+                    staffList={staffList}
+                    projectThemes={PROJECT_FRAME_THEMES}
+                    onOpenProgress={openProgressModal}
+                    onOpenStartDate={openStartDateModal}
+                />
             ) : (
                 <div className="space-y-4">
                     {projects.map((proj, pIdx) => {
@@ -1030,16 +1160,77 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                             {/* Steps & Sub-Steps */}
                             <div className="space-y-2.5 pt-2 border-t border-slate-100">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <label className="text-xs font-bold text-slate-700 uppercase">Langkah Pekerjaan &amp; Sub-Langkah</label>
+                                    <div>
+                                        <label className="text-xs font-bold text-slate-700 uppercase block">Langkah Pekerjaan &amp; Sub-Langkah</label>
+                                        <span className="text-[11px] text-slate-400">Tarik ikon <span className="font-mono font-bold">⋮⋮</span> untuk memindahkan urutan langkah atau memindahkan sub-langkah.</span>
+                                    </div>
                                     {totalStepWeightBadge}
                                 </div>
 
                                 {projectForm.steps.map((st, idx) => {
                                     const subSteps = st.subSteps || [];
                                     const hasSubSteps = subSteps.length > 0;
+                                    const isDraggingThisStep = dragState?.kind === 'step' && dragState.stepIdx === idx;
+                                    const isStepDropHere = dropTarget?.kind === 'step' && dropTarget.stepIdx === idx && !isDraggingThisStep;
+                                    const isSubDropOnStep = dropTarget?.kind === 'stepSubList' && dropTarget.stepIdx === idx;
                                     return (
-                                        <div key={idx} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                                        <div
+                                            key={st._key || st.id || idx}
+                                            data-step-card
+                                            onDragOver={(e) => {
+                                                const active = dragStateRef.current;
+                                                if (!active) return;
+                                                if (active.kind === 'step' && active.stepIdx !== idx) {
+                                                    e.preventDefault();
+                                                    e.dataTransfer.dropEffect = 'move';
+                                                    setDropTarget({ kind: 'step', stepIdx: idx });
+                                                } else if (active.kind === 'subStep' && active.stepIdx !== idx) {
+                                                    e.preventDefault();
+                                                    e.dataTransfer.dropEffect = 'move';
+                                                    setDropTarget({ kind: 'stepSubList', stepIdx: idx });
+                                                }
+                                            }}
+                                            onDrop={(e) => {
+                                                const active = dragStateRef.current;
+                                                if (!active) return;
+                                                e.preventDefault();
+                                                if (active.kind === 'step') {
+                                                    handleMoveStep(active.stepIdx, idx);
+                                                } else if (active.kind === 'subStep') {
+                                                    handleMoveSubStep(active.stepIdx, active.subIdx, idx, null);
+                                                }
+                                                clearDndState();
+                                            }}
+                                            className={`p-3 rounded-xl space-y-2.5 border transition-all ${
+                                                isDraggingThisStep
+                                                    ? 'bg-blue-50/40 border-blue-300 opacity-55'
+                                                    : isStepDropHere
+                                                        ? 'bg-blue-50/70 border-blue-500 ring-2 ring-blue-300'
+                                                        : isSubDropOnStep
+                                                            ? 'bg-indigo-50/50 border-indigo-400 ring-2 ring-indigo-200'
+                                                            : 'bg-slate-50 border-slate-200'
+                                            }`}
+                                        >
                                             <div className="flex items-center gap-2">
+                                                <span
+                                                    draggable
+                                                    onDragStart={(e) => {
+                                                        const cardEl = e.currentTarget.closest('[data-step-card]');
+                                                        if (cardEl && e.dataTransfer.setDragImage) {
+                                                            e.dataTransfer.setDragImage(cardEl, 24, 24);
+                                                        }
+                                                        e.dataTransfer.effectAllowed = 'move';
+                                                        e.dataTransfer.setData('text/plain', `step:${idx}`);
+                                                        const next = { kind: 'step', stepIdx: idx };
+                                                        dragStateRef.current = next;
+                                                        setDragState(next);
+                                                    }}
+                                                    onDragEnd={clearDndState}
+                                                    title="Tarik untuk memindahkan urutan langkah ini"
+                                                    className="p-1 -ml-1 text-slate-400 hover:text-blue-600 hover:bg-white rounded cursor-grab active:cursor-grabbing shrink-0"
+                                                >
+                                                    <GripVertical size={15} />
+                                                </span>
                                                 <span className="text-xs font-black text-slate-400 font-mono">{idx + 1}.</span>
                                                 <input
                                                     type="text"
@@ -1144,9 +1335,59 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                             );
                                                         })()}
                                                     </div>
-                                                    {subSteps.map((sub, sIdx) => (
-                                                        <div key={sIdx} className="p-2.5 bg-white border border-indigo-100 rounded-lg space-y-1.5">
+                                                    {subSteps.map((sub, sIdx) => {
+                                                        const isDraggingSub = dragState?.kind === 'subStep' && dragState.stepIdx === idx && dragState.subIdx === sIdx;
+                                                        const isSubDropHere = dropTarget?.kind === 'subStep' && dropTarget.stepIdx === idx && dropTarget.subIdx === sIdx && !isDraggingSub;
+                                                        return (
+                                                        <div
+                                                            key={sub._key || sub.id || sIdx}
+                                                            data-substep-row
+                                                            onDragOver={(e) => {
+                                                                const active = dragStateRef.current;
+                                                                if (!active || active.kind !== 'subStep') return;
+                                                                if (active.stepIdx === idx && active.subIdx === sIdx) return;
+                                                                e.preventDefault();
+                                                                e.stopPropagation();
+                                                                e.dataTransfer.dropEffect = 'move';
+                                                                setDropTarget({ kind: 'subStep', stepIdx: idx, subIdx: sIdx });
+                                                            }}
+                                                            onDrop={(e) => {
+                                                                const active = dragStateRef.current;
+                                                                if (!active || active.kind !== 'subStep') return;
+                                                                e.preventDefault();
+                                                                e.stopPropagation();
+                                                                handleMoveSubStep(active.stepIdx, active.subIdx, idx, sIdx);
+                                                                clearDndState();
+                                                            }}
+                                                            className={`p-2.5 rounded-lg space-y-1.5 border transition-all ${
+                                                                isDraggingSub
+                                                                    ? 'bg-indigo-50/40 border-indigo-300 opacity-55'
+                                                                    : isSubDropHere
+                                                                        ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-300'
+                                                                        : 'bg-white border-indigo-100'
+                                                            }`}
+                                                        >
                                                             <div className="flex items-center gap-2">
+                                                                <span
+                                                                    draggable
+                                                                    onDragStart={(e) => {
+                                                                        e.stopPropagation();
+                                                                        const rowEl = e.currentTarget.closest('[data-substep-row]');
+                                                                        if (rowEl && e.dataTransfer.setDragImage) {
+                                                                            e.dataTransfer.setDragImage(rowEl, 24, 18);
+                                                                        }
+                                                                        e.dataTransfer.effectAllowed = 'move';
+                                                                        e.dataTransfer.setData('text/plain', `subStep:${idx}:${sIdx}`);
+                                                                        const next = { kind: 'subStep', stepIdx: idx, subIdx: sIdx };
+                                                                        dragStateRef.current = next;
+                                                                        setDragState(next);
+                                                                    }}
+                                                                    onDragEnd={clearDndState}
+                                                                    title="Tarik untuk memindahkan sub-langkah ini (bisa ke langkah lain)"
+                                                                    className="p-0.5 -ml-0.5 text-indigo-300 hover:text-indigo-600 hover:bg-indigo-50 rounded cursor-grab active:cursor-grabbing shrink-0"
+                                                                >
+                                                                    <GripVertical size={13} />
+                                                                </span>
                                                                 <CornerDownRight size={12} className="text-indigo-400 shrink-0" />
                                                                 <span className="text-[11px] font-bold text-slate-400 font-mono">{idx + 1}.{sIdx + 1}</span>
                                                                 <input
@@ -1227,7 +1468,8 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                 </div>
                                                             </div>
                                                         </div>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </div>
                                             )}
 
@@ -1522,6 +1764,18 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                         </form>
                     </div>
                 </div>
+            )}
+
+            {/* Template Excel & Import Modal */}
+            {showImportModal && (
+                <ProjectImportTemplateModal
+                    staffList={staffList}
+                    onClose={() => setShowImportModal(false)}
+                    onImported={async () => {
+                        setShowImportModal(false);
+                        await fetchProjects();
+                    }}
+                />
             )}
         </div>
     );
