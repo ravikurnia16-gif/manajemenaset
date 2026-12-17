@@ -622,7 +622,8 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                     {projects.map((proj, pIdx) => {
                         const isExpanded = expandedIds.has(proj.id);
                         const acc = proj.accumulatedProgress || 0;
-                        const canManageProject = Boolean(proj.canManage ?? canManage);
+                        const canManageProject = Boolean(proj.canManage);
+                        const canEditProject = Boolean(proj.canEditProject ?? proj.canManage);
                         const frameTheme = PROJECT_FRAME_THEMES[pIdx % PROJECT_FRAME_THEMES.length];
                         return (
                             <div key={proj.id} className={`bg-white rounded-2xl shadow-sm overflow-hidden transition-shadow hover:shadow-md ${frameTheme.card}`}>
@@ -706,7 +707,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                         </div>
 
                                         <div className="flex items-center gap-1.5">
-                                            {canManageProject && (
+                                            {canEditProject && (
                                                 <>
                                                     <button
                                                         type="button"
@@ -781,12 +782,25 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                     )}
                                                                 </div>
                                                                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
-                                                                    {!hasSubSteps && (
+                                                                    {!hasSubSteps ? (
                                                                         <span className="flex items-center gap-1">
                                                                             <User size={11} className="text-indigo-500" />
-                                                                            PIC: <b className="text-slate-700">{step.picName || 'Belum ditentukan'}</b>
+                                                                            PJ/PIC: <b className="text-slate-700">{step.picName || 'Belum ditentukan'}</b>
+                                                                            {Number(step.picUserId) === Number(user?.id) && (
+                                                                                <span className="ml-1 px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                                                                    PIC Anda
+                                                                                </span>
+                                                                            )}
                                                                         </span>
-                                                                    )}
+                                                                    ) : (() => {
+                                                                        const subPics = [...new Set(subSteps.map((sb) => sb.picName).filter(Boolean))];
+                                                                        return (
+                                                                            <span className="flex items-center gap-1">
+                                                                                <User size={11} className="text-indigo-500" />
+                                                                                PJ Sub-Langkah: <b className="text-slate-700">{subPics.length > 0 ? subPics.join(', ') : 'Belum ditentukan'}</b>
+                                                                            </span>
+                                                                        );
+                                                                    })()}
                                                                     <span className="flex items-center gap-1">
                                                                         <Calendar size={11} className="text-emerald-600" />
                                                                         Estimasi Mulai: <b>{step.estimatedStartDate ? dayjs(step.estimatedStartDate).format('DD MMM YYYY') : '-'}</b>
@@ -842,6 +856,11 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                             <span>Sub-Langkah ({subSteps.length})</span>
                                                                         </button>
                                                                     )}
+                                                                    {!hasSubSteps && !canUpdateThisStep && (
+                                                                        <span className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-500 text-[11px] font-semibold border border-slate-200 shrink-0">
+                                                                            Hanya PJ/PIC
+                                                                        </span>
+                                                                    )}
                                                                 </div>
                                                             )}
                                                         </div>
@@ -867,11 +886,16 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                                     <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${subMeta.cls}`}>
                                                                                         {subMeta.label} ({sub.progressPercent || 0}%)
                                                                                     </span>
+                                                                                    {Number(sub.picUserId) === Number(user?.id) && (
+                                                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                                                                            PIC Anda
+                                                                                        </span>
+                                                                                    )}
                                                                                 </div>
                                                                                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 pl-5">
                                                                                     <span className="flex items-center gap-1">
                                                                                         <User size={11} className="text-indigo-500" />
-                                                                                        PIC: <b className="text-slate-700">{sub.picName || 'Belum ditentukan'}</b>
+                                                                                        PJ/PIC: <b className="text-slate-700">{sub.picName || 'Belum ditentukan'}</b>
                                                                                     </span>
                                                                                     <span className="flex items-center gap-1">
                                                                                         <Calendar size={11} className="text-emerald-600" />
@@ -890,7 +914,7 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                                 {renderLogHistory(sub.logs || [], `sub-${sub.id}`, true)}
                                                                             </div>
 
-                                                                            {canUpdateSub && (
+                                                                            {canUpdateSub ? (
                                                                                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                                                                                     <button
                                                                                         type="button"
@@ -908,6 +932,10 @@ export default function AnnualProjectsTab({ user = {}, staffList = [], setLightb
                                                                                         <CheckCircle2 size={13} /> Update Progress
                                                                                     </button>
                                                                                 </div>
+                                                                            ) : (
+                                                                                <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11px] font-semibold border border-slate-200 shrink-0">
+                                                                                    Hanya PJ/PIC
+                                                                                </span>
                                                                             )}
                                                                         </div>
                                                                     );

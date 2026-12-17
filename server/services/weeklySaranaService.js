@@ -317,7 +317,7 @@ async function listProjects(user) {
     const mapped = projects.map((p) => {
         const accumulatedProgress = computeProjectProgress(p.steps);
         const isCreatorAdminAset = adminAset && uid > 0 && Number(p.createdById) === uid;
-        if (kabid || isCreatorAdminAset) {
+        if (kabid || adminAset) {
             const mySteps = p.steps.filter((s) =>
                 Number(s.picUserId) === uid ||
                 (Array.isArray(s.subSteps) && s.subSteps.some((sub) => Number(sub.picUserId) === uid))
@@ -326,11 +326,14 @@ async function listProjects(user) {
                 ...p,
                 accumulatedProgress,
                 isAssignedPic: mySteps.length > 0,
-                canManage: true
+                // canManage: hanya Kabid / Super Admin yang dapat mengupdate progress langkah/sub-langkah siapa pun.
+                // Admin Aset hanya bisa update progress langkah/sub-langkah jika dirinya adalah PIC.
+                canManage: kabid,
+                canEditProject: kabid || isCreatorAdminAset
             };
         }
 
-        // Bagi Staff (atau Admin Aset pada proyek yang dibuat user lain): hanya muncul langkah/sub-langkah di mana user menjadi PIC
+        // Bagi Staff non-Admin-Aset: hanya muncul proyek, langkah, & sub-langkah di mana user menjadi PIC
         const filteredSteps = p.steps
             .map((s) => {
                 const subSteps = Array.isArray(s.subSteps) ? s.subSteps : [];
@@ -348,11 +351,12 @@ async function listProjects(user) {
             steps: filteredSteps,
             accumulatedProgress,
             isAssignedPic: filteredSteps.length > 0,
-            canManage: false
+            canManage: false,
+            canEditProject: false
         };
     });
 
-    return mapped.filter((p) => kabid || p.canManage || (p.status !== 'DRAFT' && p.isAssignedPic));
+    return mapped.filter((p) => kabid || (adminAset && (p.status !== 'DRAFT' || p.canEditProject)) || (p.status !== 'DRAFT' && p.isAssignedPic));
 }
 
 function toYmd(val) {
@@ -474,6 +478,9 @@ async function createProject(data, user) {
     }
     validateProjectHierarchy({ targetFinishDate, steps, isDraft });
 
+    const kabid = isKabidSarana(user);
+    const uid = Number(user?.id);
+
     const created = await prisma.saranaAnnualProject.create({
         data: {
             name: String(name).trim(),
@@ -490,36 +497,48 @@ async function createProject(data, user) {
                             .filter((sub) => sub && String(sub.title || '').trim());
                         const hasSubSteps = validSubSteps.length > 0;
                         const subStepsCreate = validSubSteps.map((sub, sIdx) => {
-                            const pct = Math.min(100, Math.max(0, parseInt(sub.progressPercent || 0, 10) || 0));
+                            const subPicId = sub.picUserId ? parseInt(sub.picUserId, 10) : null;
+                            const allowSubPct = kabid || (uid > 0 && subPicId === uid);
+                            const pct = allowSubPct
+                                ? Math.min(100, Math.max(0, parseInt(sub.progressPercent || 0, 10) || 0))
+                                : 0;
                             return {
                                 subStepOrder: sIdx + 1,
                                 title: String(sub.title).trim(),
-                                picUserId: sub.picUserId ? parseInt(sub.picUserId, 10) : null,
+                                picUserId: subPicId,
                                 picName: sub.picName ? String(sub.picName).trim() : null,
                                 estimatedStartDate: sub.estimatedStartDate ? new Date(sub.estimatedStartDate) : null,
                                 estimatedFinishDate: sub.estimatedFinishDate ? new Date(sub.estimatedFinishDate) : null,
                                 weightPercent: Math.min(100, Math.max(0, parseInt(sub.weightPercent || 0, 10) || 0)),
                                 progressPercent: pct,
-                                lastActivityNote: sub.lastActivityNote || null,
-                                status: sub.status || (pct >= 100 ? 'SELESAI' : pct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI')
+                                lastActivityNote: allowSubPct ? (sub.lastActivityNote || null) : null,
+                                status: allowSubPct
+                                    ? (sub.status || (pct >= 100 ? 'SELESAI' : pct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'))
+                                    : 'BELUM_MULAI'
                             };
                         });
+                        const stepPicId = hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null);
+                        const allowStepPct = !hasSubSteps && (kabid || (uid > 0 && stepPicId === uid));
                         const stepPct = hasSubSteps
                             ? computeProjectProgress(subStepsCreate)
-                            : Math.min(100, Math.max(0, parseInt(s.progressPercent || 0, 10) || 0));
+                            : (allowStepPct ? Math.min(100, Math.max(0, parseInt(s.progressPercent || 0, 10) || 0)) : 0);
 
                         return {
                             stepOrder: idx + 1,
                             title: String(s.title).trim(),
                             // Jika ada sub langkah, PIC staff hanya untuk sub langkah saja
-                            picUserId: hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null),
+                            picUserId: stepPicId,
                             picName: hasSubSteps ? null : (s.picName ? String(s.picName).trim() : null),
                             estimatedStartDate: s.estimatedStartDate ? new Date(s.estimatedStartDate) : null,
                             estimatedFinishDate: s.estimatedFinishDate ? new Date(s.estimatedFinishDate) : null,
                             weightPercent: Math.min(100, Math.max(0, parseInt(s.weightPercent || 0, 10) || 0)),
                             progressPercent: stepPct,
-                            lastActivityNote: s.lastActivityNote || null,
-                            status: s.status || (stepPct >= 100 ? 'SELESAI' : stepPct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'),
+                            lastActivityNote: allowStepPct ? (s.lastActivityNote || null) : null,
+                            status: hasSubSteps
+                                ? (stepPct >= 100 ? 'SELESAI' : stepPct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI')
+                                : (allowStepPct
+                                    ? (s.status || (stepPct >= 100 ? 'SELESAI' : stepPct > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI'))
+                                    : 'BELUM_MULAI'),
                             ...(hasSubSteps ? { subSteps: { create: subStepsCreate } } : {})
                         };
                     })
@@ -593,8 +612,12 @@ async function updateProject(projectId, data, user = null) {
         });
 
         if (Array.isArray(steps)) {
+            const kabid = isKabidSarana(user);
+            const uid = Number(user?.id);
+            const existingStepById = new Map((existing.steps || []).map((st) => [st.id, st]));
+
             const incomingIds = steps.filter((s) => s.id).map((s) => parseInt(s.id, 10));
-            // Delete steps removed by Kabid
+            // Delete steps removed by creator/Kabid
             await tx.saranaProjectStep.deleteMany({
                 where: {
                     projectId: id,
@@ -608,11 +631,17 @@ async function updateProject(projectId, data, user = null) {
                 const validSubSteps = (Array.isArray(s.subSteps) ? s.subSteps : [])
                     .filter((sub) => sub && String(sub.title || '').trim());
                 const hasSubSteps = validSubSteps.length > 0;
+                const targetStepIdParsed = s.id ? parseInt(s.id, 10) : null;
+                const prevStep = targetStepIdParsed ? existingStepById.get(targetStepIdParsed) : null;
+                const nextStepPicId = hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null);
+                const canUpdateStepPct = !hasSubSteps && (
+                    kabid || (uid > 0 && (prevStep ? Number(prevStep.picUserId) === uid : nextStepPicId === uid))
+                );
 
                 const payload = {
                     stepOrder: idx + 1,
                     title: String(s.title).trim(),
-                    picUserId: hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null),
+                    picUserId: nextStepPicId,
                     picName: hasSubSteps ? null : (s.picName ? String(s.picName).trim() : null),
                     ...(s.estimatedStartDate !== undefined
                         ? { estimatedStartDate: s.estimatedStartDate ? new Date(s.estimatedStartDate) : null }
@@ -621,13 +650,15 @@ async function updateProject(projectId, data, user = null) {
                     ...(s.weightPercent !== undefined
                         ? { weightPercent: Math.min(100, Math.max(0, parseInt(s.weightPercent, 10) || 0)) }
                         : {}),
-                    ...(s.progressPercent !== undefined && !hasSubSteps
+                    ...(canUpdateStepPct && s.progressPercent !== undefined
                         ? { progressPercent: Math.min(100, Math.max(0, parseInt(s.progressPercent, 10) || 0)) }
-                        : {}),
-                    ...(s.status !== undefined && !hasSubSteps ? { status: s.status } : {})
+                        : (!prevStep && !hasSubSteps ? { progressPercent: 0 } : {})),
+                    ...(canUpdateStepPct && s.status !== undefined
+                        ? { status: s.status }
+                        : (!prevStep && !hasSubSteps ? { status: 'BELUM_MULAI' } : {}))
                 };
 
-                let targetStepId = s.id ? parseInt(s.id, 10) : null;
+                let targetStepId = targetStepIdParsed;
                 if (targetStepId) {
                     await tx.saranaProjectStep.update({
                         where: { id: targetStepId },
@@ -644,6 +675,7 @@ async function updateProject(projectId, data, user = null) {
                 }
 
                 // Sync sub-steps for this step
+                const existingSubById = new Map(((prevStep && prevStep.subSteps) || []).map((sb) => [sb.id, sb]));
                 const incomingSubIds = validSubSteps.filter((sub) => sub.id).map((sub) => parseInt(sub.id, 10));
                 await tx.saranaProjectSubStep.deleteMany({
                     where: {
@@ -654,10 +686,15 @@ async function updateProject(projectId, data, user = null) {
 
                 for (let sIdx = 0; sIdx < validSubSteps.length; sIdx++) {
                     const sub = validSubSteps[sIdx];
+                    const subIdParsed = sub.id ? parseInt(sub.id, 10) : null;
+                    const prevSub = subIdParsed ? existingSubById.get(subIdParsed) : null;
+                    const nextSubPicId = sub.picUserId ? parseInt(sub.picUserId, 10) : null;
+                    const canUpdateSubPct = kabid || (uid > 0 && (prevSub ? Number(prevSub.picUserId) === uid : nextSubPicId === uid));
+
                     const subPayload = {
                         subStepOrder: sIdx + 1,
                         title: String(sub.title).trim(),
-                        picUserId: sub.picUserId ? parseInt(sub.picUserId, 10) : null,
+                        picUserId: nextSubPicId,
                         picName: sub.picName ? String(sub.picName).trim() : null,
                         ...(sub.estimatedStartDate !== undefined
                             ? { estimatedStartDate: sub.estimatedStartDate ? new Date(sub.estimatedStartDate) : null }
@@ -666,15 +703,17 @@ async function updateProject(projectId, data, user = null) {
                         ...(sub.weightPercent !== undefined
                             ? { weightPercent: Math.min(100, Math.max(0, parseInt(sub.weightPercent, 10) || 0)) }
                             : {}),
-                        ...(sub.progressPercent !== undefined
+                        ...(canUpdateSubPct && sub.progressPercent !== undefined
                             ? { progressPercent: Math.min(100, Math.max(0, parseInt(sub.progressPercent, 10) || 0)) }
-                            : {}),
-                        ...(sub.status !== undefined ? { status: sub.status } : {})
+                            : (!prevSub ? { progressPercent: 0 } : {})),
+                        ...(canUpdateSubPct && sub.status !== undefined
+                            ? { status: sub.status }
+                            : (!prevSub ? { status: 'BELUM_MULAI' } : {}))
                     };
 
-                    if (sub.id) {
+                    if (subIdParsed) {
                         await tx.saranaProjectSubStep.update({
-                            where: { id: parseInt(sub.id, 10) },
+                            where: { id: subIdParsed },
                             data: subPayload
                         });
                     } else {
@@ -758,10 +797,9 @@ async function updateStepProgress(stepId, data, user) {
     }
 
     const kabid = isKabidSarana(user);
-    const isCreatorAdminAset = isAdminAset(user) && Number(step.project?.createdById) === Number(user?.id);
     const isPic = Number(step.picUserId) === Number(user?.id);
-    if (!kabid && !isCreatorAdminAset && !isPic) {
-        throw Object.assign(new Error('Hanya PIC yang ditunjuk, Admin Aset pembuat proyek, atau Kepala Bidang yang dapat mengupdate progress langkah ini.'), { statusCode: 403 });
+    if (!kabid && !isPic) {
+        throw Object.assign(new Error('Hanya PIC yang ditunjuk atau Kepala Bidang yang dapat mengupdate progress langkah ini.'), { statusCode: 403 });
     }
 
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? step.progressPercent, 10) || 0));
@@ -844,10 +882,9 @@ async function updateSubStepProgress(subStepId, data, user) {
     }
 
     const kabid = isKabidSarana(user);
-    const isCreatorAdminAset = isAdminAset(user) && Number(subStep.step?.project?.createdById) === Number(user?.id);
     const isPic = Number(subStep.picUserId) === Number(user?.id);
-    if (!kabid && !isCreatorAdminAset && !isPic) {
-        throw Object.assign(new Error('Hanya PIC sub-langkah yang ditunjuk, Admin Aset pembuat proyek, atau Kepala Bidang yang dapat mengupdate progress ini.'), { statusCode: 403 });
+    if (!kabid && !isPic) {
+        throw Object.assign(new Error('Hanya PIC sub-langkah yang ditunjuk atau Kepala Bidang yang dapat mengupdate progress ini.'), { statusCode: 403 });
     }
 
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? subStep.progressPercent, 10) || 0));
@@ -930,18 +967,16 @@ async function updateEstimatedStartDate(kind, targetId, estimatedStartDate, user
     const id = parseInt(targetId, 10);
     const isSub = kind === 'subStep';
     const item = isSub
-        ? await prisma.saranaProjectSubStep.findUnique({ where: { id }, include: { step: { include: { project: true } } } })
-        : await prisma.saranaProjectStep.findUnique({ where: { id }, include: { project: true } });
+        ? await prisma.saranaProjectSubStep.findUnique({ where: { id } })
+        : await prisma.saranaProjectStep.findUnique({ where: { id } });
     if (!item) {
         throw Object.assign(new Error(isSub ? 'Sub-langkah proyek tidak ditemukan.' : 'Langkah proyek tidak ditemukan.'), { statusCode: 404 });
     }
 
     const kabid = isKabidSarana(user);
-    const projectCreatorId = isSub ? item.step?.project?.createdById : item.project?.createdById;
-    const isCreatorAdminAset = isAdminAset(user) && Number(projectCreatorId) === Number(user?.id);
     const isPic = Number(item.picUserId) === Number(user?.id);
-    if (!kabid && !isCreatorAdminAset && !isPic) {
-        throw Object.assign(new Error('Hanya PIC yang ditunjuk, Admin Aset pembuat proyek, atau Kepala Bidang yang dapat mengatur estimasi mulai kegiatan ini.'), { statusCode: 403 });
+    if (!kabid && !isPic) {
+        throw Object.assign(new Error('Hanya PIC yang ditunjuk atau Kepala Bidang yang dapat mengatur estimasi mulai kegiatan ini.'), { statusCode: 403 });
     }
 
     const startYmd = toYmd(estimatedStartDate);
