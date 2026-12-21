@@ -1641,15 +1641,11 @@ function getCurrentPeriodBoundsWIB(refDate = null) {
 
 async function listRoutineTemplates(user) {
     const kabid = isKabidSarana(user);
+    const uid = Number(user?.id);
     const templates = await prisma.saranaRoutineTemplate.findMany({
         where: kabid
             ? {}
-            : {
-                OR: [
-                    { approvalStatus: 'APPROVED' },
-                    ...(user?.id ? [{ createdById: user.id }] : [])
-                ]
-            },
+            : (uid > 0 ? { createdById: uid } : { id: -1 }),
         orderBy: [{ approvalStatus: 'asc' }, { frequency: 'asc' }, { id: 'desc' }]
     });
 
@@ -1658,21 +1654,25 @@ async function listRoutineTemplates(user) {
         where: {
             templateId: { not: null },
             periodStart: { lte: bounds.yearEnd },
-            periodEnd: { gte: bounds.yearStart }
+            periodEnd: { gte: bounds.yearStart },
+            ...(!kabid ? (uid > 0 ? { createdById: uid } : { id: -1 }) : {})
         },
-        select: { templateId: true, status: true, periodStart: true, periodEnd: true, metricValue: true }
+        select: { templateId: true, createdById: true, status: true, periodStart: true, periodEnd: true, metricValue: true }
     });
 
     return templates.map((t) => {
+        const ownerActivities = yearActivities.filter(
+            (a) => a.templateId === t.id && (!t.createdById || Number(a.createdById) === Number(t.createdById))
+        );
         let periodStatus = null;
         if (t.frequency === 'BULANAN') {
-            const matched = yearActivities.filter((a) => a.templateId === t.id && a.periodStart <= bounds.monthEnd && a.periodEnd >= bounds.monthStart);
+            const matched = ownerActivities.filter((a) => a.periodStart <= bounds.monthEnd && a.periodEnd >= bounds.monthStart);
             periodStatus = matched.some((a) => a.status === 'SELESAI') ? 'SELESAI' : matched.length > 0 ? 'ON_PROGRESS' : 'BELUM';
         } else if (t.frequency === 'TRIWULAN') {
-            const matched = yearActivities.filter((a) => a.templateId === t.id && a.periodStart <= bounds.quarterEnd && a.periodEnd >= bounds.quarterStart);
+            const matched = ownerActivities.filter((a) => a.periodStart <= bounds.quarterEnd && a.periodEnd >= bounds.quarterStart);
             periodStatus = matched.some((a) => a.status === 'SELESAI') ? 'SELESAI' : matched.length > 0 ? 'ON_PROGRESS' : 'BELUM';
         } else if (t.frequency === 'TAHUNAN') {
-            const matched = yearActivities.filter((a) => a.templateId === t.id);
+            const matched = ownerActivities;
             periodStatus = matched.some((a) => a.status === 'SELESAI') ? 'SELESAI' : matched.length > 0 ? 'ON_PROGRESS' : 'BELUM';
         }
         return { ...t, periodStatus };
@@ -1721,13 +1721,19 @@ function resolveRoutineStatus(metricType, metricValue, metricTarget, explicitSta
     return explicitStatus || 'ON_PROGRESS';
 }
 
-async function createRoutineTemplate(data, user) {
-    if (!data.title || !String(data.title).trim()) {
+function normalizeRoutineTemplateFields(data, existing = null) {
+    const title = data.title !== undefined ? String(data.title || '').trim() : existing?.title;
+    if (!title) {
         throw Object.assign(new Error('Nama kegiatan template wajib diisi.'), { statusCode: 400 });
     }
-    const metricType = data.metricType || 'JUMLAH';
-    const frequency = data.frequency || 'MINGGUAN';
-    let metricTarget = data.metricTarget ? String(data.metricTarget).trim() : '';
+    const frequency = data.frequency !== undefined ? (data.frequency || 'MINGGUAN') : (existing?.frequency || 'MINGGUAN');
+    const metricType = data.metricType !== undefined ? (data.metricType || 'JUMLAH') : (existing?.metricType || 'JUMLAH');
+    const targetDescription = data.targetDescription !== undefined
+        ? (String(data.targetDescription || '').trim() || '-')
+        : (existing?.targetDescription || '-');
+    let metricTarget = data.metricTarget !== undefined
+        ? String(data.metricTarget || '').trim()
+        : String(existing?.metricTarget || '').trim();
     if (!metricTarget) {
         if (frequency === 'SESUAI_KEBUTUHAN') metricTarget = 'Sesuai Permintaan';
         else if (metricType === 'PERSENTASE') metricTarget = '100%';
@@ -1736,14 +1742,15 @@ async function createRoutineTemplate(data, user) {
             throw Object.assign(new Error('Target ukuran template wajib diisi (mis. 100% atau 20 Warid).'), { statusCode: 400 });
         }
     }
+    return { title, targetDescription, frequency, metricType, metricTarget };
+}
+
+async function createRoutineTemplate(data, user) {
+    const fields = normalizeRoutineTemplateFields(data);
     const kabid = isKabidSarana(user);
     return prisma.saranaRoutineTemplate.create({
         data: {
-            title: String(data.title).trim(),
-            targetDescription: String(data.targetDescription || '-').trim(),
-            frequency: data.frequency || 'MINGGUAN',
-            metricType,
-            metricTarget,
+            ...fields,
             approvalStatus: kabid ? 'APPROVED' : 'PENDING_ACC',
             createdById: user?.id || null,
             createdByName: user?.name || user?.username || null,
@@ -1761,19 +1768,25 @@ async function updateRoutineTemplate(id, data, user) {
     const existing = await prisma.saranaRoutineTemplate.findUnique({ where: { id: tplId } });
     if (!existing) throw Object.assign(new Error('Template tidak ditemukan.'), { statusCode: 404 });
     const kabid = isKabidSarana(user);
-    if (!kabid && (Number(existing.createdById) !== Number(user?.id) || existing.approvalStatus === 'APPROVED')) {
+    if (!kabid && Number(existing.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat mengubah template milik Anda sendiri.'), { statusCode: 403 });
+    }
+    if (!kabid && existing.approvalStatus === 'APPROVED') {
         throw Object.assign(new Error('Template yang sudah di-ACC hanya dapat diubah oleh Kepala Bidang Sarana.'), { statusCode: 403 });
     }
 
+    const fields = normalizeRoutineTemplateFields(data, existing);
     return prisma.saranaRoutineTemplate.update({
         where: { id: tplId },
         data: {
-            ...(data.title !== undefined ? { title: String(data.title).trim() } : {}),
-            ...(data.targetDescription !== undefined ? { targetDescription: String(data.targetDescription).trim() } : {}),
-            ...(data.frequency !== undefined ? { frequency: data.frequency } : {}),
-            ...(data.metricType !== undefined ? { metricType: data.metricType } : {}),
-            ...(data.metricTarget !== undefined ? { metricTarget: String(data.metricTarget || '').trim() } : {}),
-            ...(!kabid && existing.approvalStatus === 'REJECTED' ? { approvalStatus: 'PENDING_ACC', rejectionNote: null } : {})
+            ...fields,
+            ...(!kabid && existing.approvalStatus === 'REJECTED' ? {
+                approvalStatus: 'PENDING_ACC',
+                rejectionNote: null,
+                approvedById: null,
+                approvedByName: null,
+                approvedAt: null
+            } : {})
         }
     });
 }
@@ -1786,17 +1799,16 @@ async function reviewRoutineTemplate(id, data, user) {
     const existing = await prisma.saranaRoutineTemplate.findUnique({ where: { id: tplId } });
     if (!existing) throw Object.assign(new Error('Template tidak ditemukan.'), { statusCode: 404 });
 
+    const fields = normalizeRoutineTemplateFields(data, existing);
     const decision = data.approvalStatus === 'REJECTED' ? 'REJECTED' : 'APPROVED';
     return prisma.saranaRoutineTemplate.update({
         where: { id: tplId },
         data: {
-            ...(data.title !== undefined ? { title: String(data.title).trim() } : {}),
-            ...(data.targetDescription !== undefined ? { targetDescription: String(data.targetDescription).trim() } : {}),
-            ...(data.frequency !== undefined ? { frequency: data.frequency } : {}),
-            ...(data.metricType !== undefined ? { metricType: data.metricType } : {}),
-            ...(data.metricTarget !== undefined ? { metricTarget: String(data.metricTarget || '').trim() } : {}),
+            ...fields,
             approvalStatus: decision,
-            rejectionNote: decision === 'REJECTED' ? String(data.rejectionNote || 'Ditolak oleh Kepala Bidang').trim() : null,
+            rejectionNote: decision === 'REJECTED'
+                ? (String(data.rejectionNote || '').trim() || 'Perlu revisi sesuai arahan Kepala Bidang')
+                : null,
             approvedById: user?.id || null,
             approvedByName: user?.name || user?.username || null,
             approvedAt: new Date()
@@ -1821,17 +1833,27 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
     const pStart = periodStart || range.periodStart;
     const pEnd = periodEnd || range.periodEnd;
     const kabid = isKabidSarana(user);
+    const uid = Number(user?.id);
 
     const where = {
         periodStart: { lte: pEnd },
         periodEnd: { gte: pStart }
     };
-    const routineWhere = {
+    const routineBaseWhere = {
         OR: [
             where,
             { status: { not: 'SELESAI' }, periodStart: { lte: pEnd } }
         ]
     };
+    // Laporan kegiatan rutin hanya tampil untuk masing-masing staff; Kabid dapat memonitor semua staf
+    const routineWhere = kabid
+        ? routineBaseWhere
+        : {
+            AND: [
+                routineBaseWhere,
+                uid > 0 ? { createdById: uid } : { id: -1 }
+            ]
+        };
     const todayYmd = range.nowWib.format('YYYY-MM-DD');
 
     const [rawRoutines, incidentals, obstacles, routineTemplates, nextWeekPlans, decisionsNeeded] = await Promise.all([
@@ -1945,6 +1967,9 @@ async function createRoutineActivity(data, user) {
         templateRecord = await prisma.saranaRoutineTemplate.findUnique({ where: { id: templateId } });
         if (!templateRecord || templateRecord.approvalStatus !== 'APPROVED') {
             throw Object.assign(new Error('Template belum disetujui (ACC) oleh Kepala Bidang Sarana.'), { statusCode: 400 });
+        }
+        if (templateRecord.createdById && Number(templateRecord.createdById) !== Number(user?.id)) {
+            throw Object.assign(new Error('Anda hanya dapat mengisi kegiatan rutin menggunakan template milik Anda sendiri.'), { statusCode: 403 });
         }
     }
     const frequency = data.frequency || templateRecord?.frequency || 'MINGGUAN';

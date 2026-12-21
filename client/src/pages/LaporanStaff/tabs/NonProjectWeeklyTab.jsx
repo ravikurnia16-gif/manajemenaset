@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
     ClipboardList, Zap, Plus, Trash2, Edit3, Camera, Loader2,
     CheckCircle2, AlertTriangle, Calendar, Save, X, Image as ImageIcon,
@@ -78,11 +78,16 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const [decisionsNeeded, setDecisionsNeeded] = useState([]);
     const [nextWeekPlans, setNextWeekPlans] = useState([]);
     const [routineTemplates, setRoutineTemplates] = useState([]);
+    const [routineOwnerFilter, setRoutineOwnerFilter] = useState('ALL'); // 'ALL' | 'MINE' (for Kabid)
     const [expandedRoutineLogs, setExpandedRoutineLogs] = useState({});
     const [loading, setLoading] = useState(true);
 
     // Template Management Modal
     const [showTemplateModal, setShowTemplateModal] = useState(false);
+    const [editingTemplate, setEditingTemplate] = useState(null);
+    const [rejectingTemplateId, setRejectingTemplateId] = useState(null);
+    const [rejectionNoteInput, setRejectionNoteInput] = useState('');
+    const templateFormRef = useRef(null);
     const [templateForm, setTemplateForm] = useState({
         title: '',
         targetDescription: '',
@@ -185,14 +190,33 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
         fetchActivities();
     }, [fetchActivities]);
 
+    const myTemplates = useMemo(
+        () => routineTemplates.filter((t) => Number(t.createdById) === Number(user?.id)),
+        [routineTemplates, user?.id]
+    );
+    const staffTemplates = useMemo(
+        () => routineTemplates.filter((t) => Number(t.createdById) !== Number(user?.id)),
+        [routineTemplates, user?.id]
+    );
     const approvedTemplates = useMemo(
-        () => routineTemplates.filter((t) => t.approvalStatus === 'APPROVED'),
-        [routineTemplates]
+        () => myTemplates.filter((t) => t.approvalStatus === 'APPROVED'),
+        [myTemplates]
     );
     const pendingTemplatesCount = useMemo(
-        () => routineTemplates.filter((t) => t.approvalStatus === 'PENDING_ACC').length,
-        [routineTemplates]
+        () => (isKabid ? staffTemplates : myTemplates).filter((t) => t.approvalStatus === 'PENDING_ACC').length,
+        [isKabid, staffTemplates, myTemplates]
     );
+    const rejectedMyTemplatesCount = useMemo(
+        () => (!isKabid ? myTemplates.filter((t) => t.approvalStatus === 'REJECTED').length : 0),
+        [isKabid, myTemplates]
+    );
+    const visibleRoutines = useMemo(() => {
+        if (!isKabid) return routines;
+        if (routineOwnerFilter === 'MINE') {
+            return routines.filter((r) => Number(r.createdById) === Number(user?.id));
+        }
+        return routines;
+    }, [isKabid, routines, routineOwnerFilter, user?.id]);
 
     // --- Next Week Plan Handlers ---
     const openCreateNextWeek = () => {
@@ -303,31 +327,85 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     };
 
     // --- Template Handlers ---
-    const handleCreateTemplate = async (e) => {
+    const resetTemplateForm = () => {
+        setEditingTemplate(null);
+        setTemplateForm({ title: '', targetDescription: '', frequency: 'MINGGUAN', metricType: 'JUMLAH', metricTarget: '' });
+    };
+
+    const closeTemplateModal = () => {
+        setShowTemplateModal(false);
+        setRejectingTemplateId(null);
+        setRejectionNoteInput('');
+        resetTemplateForm();
+    };
+
+    const startEditTemplate = (tpl) => {
+        setEditingTemplate(tpl);
+        setRejectingTemplateId(null);
+        setRejectionNoteInput('');
+        setTemplateForm({
+            title: tpl.title || '',
+            targetDescription: tpl.targetDescription || '',
+            frequency: tpl.frequency || 'MINGGUAN',
+            metricType: tpl.metricType || 'JUMLAH',
+            metricTarget: tpl.metricTarget || ''
+        });
+        setTimeout(() => {
+            templateFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 50);
+    };
+
+    const handleSaveTemplate = async (e) => {
         e.preventDefault();
         if (savingTemplate) return;
         setSavingTemplate(true);
         try {
-            await api.post('/weekly-sarana/routine-templates', templateForm);
-            setTemplateForm({ title: '', targetDescription: '', frequency: 'MINGGUAN', metricType: 'JUMLAH', metricTarget: '' });
+            if (editingTemplate) {
+                await api.put(`/weekly-sarana/routine-templates/${editingTemplate.id}`, templateForm);
+            } else {
+                await api.post('/weekly-sarana/routine-templates', templateForm);
+            }
+            resetTemplateForm();
             await fetchActivities();
         } catch (err) {
-            alert(err.response?.data?.error || 'Gagal menyimpan usulan template.');
+            alert(err.response?.data?.error || 'Gagal menyimpan template kegiatan rutin.');
         } finally {
             setSavingTemplate(false);
         }
     };
 
-    const handleReviewTemplate = async (tplId, decision) => {
-        let rejectionNote = '';
-        if (decision === 'REJECTED') {
-            rejectionNote = prompt('Masukkan alasan penolakan template:') || '';
+    const handleSaveAndApproveTemplate = async () => {
+        if (!editingTemplate || savingTemplate) return;
+        if (!String(templateForm.title || '').trim()) {
+            alert('Nama kegiatan template wajib diisi.');
+            return;
         }
+        setSavingTemplate(true);
+        try {
+            await api.post(`/weekly-sarana/routine-templates/${editingTemplate.id}/review`, {
+                ...templateForm,
+                approvalStatus: 'APPROVED'
+            });
+            resetTemplateForm();
+            await fetchActivities();
+        } catch (err) {
+            alert(err.response?.data?.error || 'Gagal menyimpan dan menyetujui template.');
+        } finally {
+            setSavingTemplate(false);
+        }
+    };
+
+    const handleReviewTemplate = async (tplId, decision, note = '') => {
         try {
             await api.post(`/weekly-sarana/routine-templates/${tplId}/review`, {
                 approvalStatus: decision,
-                rejectionNote
+                rejectionNote: note
             });
+            setRejectingTemplateId(null);
+            setRejectionNoteInput('');
+            if (editingTemplate?.id === tplId) {
+                resetTemplateForm();
+            }
             await fetchActivities();
         } catch (err) {
             alert(err.response?.data?.error || 'Gagal memproses review template.');
@@ -338,6 +416,9 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
         if (!window.confirm('Hapus template kegiatan rutin ini?')) return;
         try {
             await api.delete(`/weekly-sarana/routine-templates/${tplId}`);
+            if (editingTemplate?.id === tplId) {
+                resetTemplateForm();
+            }
             await fetchActivities();
         } catch (err) {
             alert(err.response?.data?.error || 'Gagal menghapus template.');
@@ -351,7 +432,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
             (r) =>
                 String(r.templateId) === String(tplId) &&
                 r.status !== 'SELESAI' &&
-                (isKabid || Number(r.createdById) === Number(user?.id))
+                Number(r.createdById) === Number(user?.id)
         );
     };
 
@@ -643,6 +724,11 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                 {pendingTemplatesCount} ACC
                             </span>
                         )}
+                        {rejectedMyTemplatesCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black">
+                                {rejectedMyTemplatesCount} Revisi
+                            </span>
+                        )}
                     </button>
 
                     <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 p-1.5 rounded-xl text-xs">
@@ -669,7 +755,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                 <div className="bg-white rounded-2xl border border-indigo-100 p-3.5 shadow-2xs space-y-2">
                     <div className="text-[11px] font-black uppercase text-indigo-800 flex items-center gap-1.5">
                         <ShieldCheck size={14} className="text-indigo-600" />
-                        Template Rutin Disetujui Kabid (Klik untuk isi cepat):
+                        Template Rutin Saya (Klik untuk isi cepat):
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                         {approvedTemplates.map((tpl) => (
@@ -711,28 +797,56 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                     <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
                         {/* SECTION 1: PEKERJAAN RUTIN */}
                         <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs flex flex-col overflow-hidden">
-                            <div className="px-4 sm:px-5 py-3.5 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-2">
+                            <div className="px-4 sm:px-5 py-3.5 bg-emerald-50/70 border-b border-emerald-100 flex flex-wrap items-center justify-between gap-2">
                                 <div>
                                     <h3 className="text-sm font-black text-emerald-900 flex items-center gap-1.5">
                                         <CheckCircle2 size={16} className="text-emerald-600" />
-                                        Pekerjaan Rutin ({routines.length})
+                                        Pekerjaan Rutin ({visibleRoutines.length})
                                     </h3>
                                     <p className="text-[11px] text-emerald-700">Target rutin, frekuensi, ukuran capaian &amp; foto bukti.</p>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={() => openCreateRoutine(null)}
-                                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
-                                >
-                                    <Plus size={14} /> Tambah Rutin
-                                </button>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    {isKabid && (
+                                        <div className="inline-flex p-0.5 bg-white border border-emerald-200 rounded-lg text-[11px] font-bold">
+                                            <button
+                                                type="button"
+                                                onClick={() => setRoutineOwnerFilter('ALL')}
+                                                className={`px-2 py-1 rounded-md cursor-pointer transition ${
+                                                    routineOwnerFilter === 'ALL'
+                                                        ? 'bg-emerald-600 text-white'
+                                                        : 'text-slate-600 hover:text-slate-800'
+                                                }`}
+                                            >
+                                                Semua Staf
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setRoutineOwnerFilter('MINE')}
+                                                className={`px-2 py-1 rounded-md cursor-pointer transition ${
+                                                    routineOwnerFilter === 'MINE'
+                                                        ? 'bg-emerald-600 text-white'
+                                                        : 'text-slate-600 hover:text-slate-800'
+                                                }`}
+                                            >
+                                                Milik Saya
+                                            </button>
+                                        </div>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => openCreateRoutine(null)}
+                                        className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer shrink-0"
+                                    >
+                                        <Plus size={14} /> Tambah Rutin
+                                    </button>
+                                </div>
                             </div>
 
                             <div className="p-4 space-y-3">
-                                {routines.length === 0 ? (
+                                {visibleRoutines.length === 0 ? (
                                     <p className="text-xs text-slate-400 text-center py-6">Belum ada kegiatan rutin pada periode ini.</p>
                                 ) : (
-                                    routines.map((r) => {
+                                    visibleRoutines.map((r) => {
                                         const canModify = isKabid || Number(r.createdById) === Number(user?.id);
                                         const freqLabel = FREQUENCIES.find((f) => f.value === r.frequency)?.label || r.frequency;
                                         return (
@@ -1310,18 +1424,68 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                             <div>
                                 <h3 className="text-base font-extrabold text-slate-800">Template Kegiatan Rutin (ACC Kepala Bidang Sarana)</h3>
                                 <p className="text-xs text-slate-500 mt-0.5">
-                                    Usulan template dari staff wajib di-ACC Kepala Bidang Sarana sebelum aktif digunakan.
+                                    Usulan template dari staff dapat diedit/direvisi selama masa pengajuan dan wajib di-ACC Kepala Bidang Sarana sebelum aktif digunakan.
                                 </p>
                             </div>
-                            <button type="button" onClick={() => setShowTemplateModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700"><X size={18} /></button>
+                            <button type="button" onClick={closeTemplateModal} className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"><X size={18} /></button>
                         </div>
 
                         <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
-                            {/* Form Ajukan / Buat Template */}
-                            <form onSubmit={handleCreateTemplate} className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-                                <h4 className="text-xs font-black uppercase text-slate-700">
-                                    {isKabid ? '+ Buat Template Rutin Baru (Langsung Aktif)' : '+ Ajukan Template Rutin Baru (Menunggu ACC Kabid)'}
-                                </h4>
+                            {/* Form Ajukan / Edit / Revisi Template */}
+                            <form
+                                ref={templateFormRef}
+                                onSubmit={handleSaveTemplate}
+                                className={`p-4 border rounded-2xl space-y-3 transition ${
+                                    editingTemplate
+                                        ? (editingTemplate.approvalStatus === 'REJECTED'
+                                            ? 'bg-amber-50/80 border-amber-300'
+                                            : 'bg-indigo-50/70 border-indigo-300')
+                                        : 'bg-slate-50 border-slate-200'
+                                }`}
+                            >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h4 className="text-xs font-black uppercase text-slate-700 flex flex-wrap items-center gap-1.5">
+                                        {editingTemplate ? (
+                                            <>
+                                                <Edit3 size={13} className="text-indigo-600" />
+                                                <span>
+                                                    {isKabid && Number(editingTemplate.createdById) !== Number(user?.id)
+                                                        ? 'Edit / Revisi Pengajuan Template Staff'
+                                                        : editingTemplate.approvalStatus === 'REJECTED'
+                                                            ? 'Revisi & Ajukan Ulang Template'
+                                                            : 'Edit Pengajuan Template'}
+                                                </span>
+                                                {editingTemplate.createdByName && Number(editingTemplate.createdById) !== Number(user?.id) && (
+                                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-indigo-200 text-indigo-700 normal-case">
+                                                        Pengaju: {editingTemplate.createdByName}
+                                                    </span>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <span>{isKabid ? '+ Buat Template Rutin Baru (Langsung Aktif)' : '+ Ajukan Template Rutin Baru (Menunggu ACC Kabid)'}</span>
+                                        )}
+                                    </h4>
+                                    {editingTemplate && (
+                                        <button
+                                            type="button"
+                                            onClick={resetTemplateForm}
+                                            className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg text-[11px] font-bold text-slate-600 flex items-center gap-1 cursor-pointer"
+                                        >
+                                            <X size={12} /> Batal Edit
+                                        </button>
+                                    )}
+                                </div>
+
+                                {editingTemplate?.rejectionNote && (
+                                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700 flex items-start gap-2">
+                                        <AlertTriangle size={14} className="shrink-0 mt-0.5 text-rose-600" />
+                                        <div>
+                                            <span className="font-bold">Catatan Revisi Kepala Bidang: </span>
+                                            <span>{editingTemplate.rejectionNote}</span>
+                                        </div>
+                                    </div>
+                                )}
+
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                     <input
                                         type="text"
@@ -1362,17 +1526,16 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                         value={templateForm.metricType}
                                         onChange={(e) => {
                                             const nextType = e.target.value;
-                                            const autoTarget =
-                                                nextType === 'PERSENTASE'
-                                                    ? '100%'
-                                                    : nextType === 'SUDAH_BELUM'
-                                                        ? 'Sudah'
-                                                        : '';
-                                            setTemplateForm({
-                                                ...templateForm,
+                                            setTemplateForm((prev) => ({
+                                                ...prev,
                                                 metricType: nextType,
-                                                metricTarget: autoTarget
-                                            });
+                                                metricTarget:
+                                                    nextType === 'PERSENTASE'
+                                                        ? '100%'
+                                                        : nextType === 'SUDAH_BELUM'
+                                                            ? 'Sudah'
+                                                            : (['100%', 'Sudah'].includes(prev.metricTarget) ? '' : prev.metricTarget)
+                                            }));
                                         }}
                                         className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none"
                                     >
@@ -1387,79 +1550,208 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                         className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs outline-none"
                                     />
                                 </div>
-                                <div className="flex justify-end">
-                                    <button
-                                        type="submit"
-                                        disabled={savingTemplate}
-                                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                    >
-                                        {savingTemplate ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
-                                        <span>{isKabid ? 'Simpan & Aktifkan Template' : 'Ajukan ke Kabid'}</span>
-                                    </button>
+                                <div className="flex flex-wrap justify-end gap-2">
+                                    {editingTemplate ? (
+                                        <>
+                                            <button
+                                                type="submit"
+                                                disabled={savingTemplate}
+                                                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                            >
+                                                {savingTemplate ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}
+                                                <span>
+                                                    {!isKabid && editingTemplate.approvalStatus === 'REJECTED'
+                                                        ? 'Simpan Revisi & Ajukan Ulang'
+                                                        : 'Simpan Perubahan'}
+                                                </span>
+                                            </button>
+                                            {isKabid && editingTemplate.approvalStatus !== 'APPROVED' && (
+                                                <button
+                                                    type="button"
+                                                    disabled={savingTemplate}
+                                                    onClick={handleSaveAndApproveTemplate}
+                                                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                                >
+                                                    {savingTemplate ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                                                    <span>Simpan &amp; ACC</span>
+                                                </button>
+                                            )}
+                                        </>
+                                    ) : (
+                                        <button
+                                            type="submit"
+                                            disabled={savingTemplate}
+                                            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                        >
+                                            {savingTemplate ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                                            <span>{isKabid ? 'Simpan & Aktifkan Template' : 'Ajukan ke Kabid'}</span>
+                                        </button>
+                                    )}
                                 </div>
                             </form>
 
                             {/* Daftar Template */}
-                            <div className="space-y-2.5">
-                                <h4 className="text-xs font-black uppercase text-slate-600">Daftar Template ({routineTemplates.length})</h4>
-                                {routineTemplates.length === 0 ? (
-                                    <p className="text-xs text-slate-400 text-center py-4">Belum ada template kegiatan rutin.</p>
-                                ) : (
-                                    routineTemplates.map((tpl) => (
-                                        <div key={tpl.id} className="p-3.5 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                            <div className="space-y-1">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    <span className="font-bold text-xs sm:text-sm text-slate-800">{tpl.title}</span>
-                                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">{tpl.frequency}</span>
-                                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                                        tpl.approvalStatus === 'APPROVED'
-                                                            ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
-                                                            : tpl.approvalStatus === 'REJECTED'
-                                                                ? 'bg-rose-100 text-rose-700 border-rose-200'
-                                                                : 'bg-amber-100 text-amber-800 border-amber-200'
-                                                    }`}>
-                                                        {tpl.approvalStatus === 'APPROVED' ? 'Disetujui (ACC)' : tpl.approvalStatus === 'REJECTED' ? 'Ditolak' : 'Menunggu ACC Kabid'}
-                                                    </span>
+                            {(() => {
+                                const renderTemplateCard = (tpl) => {
+                                    const isOwner = Number(tpl.createdById) === Number(user?.id);
+                                    const canEditOrDelete = isKabid || (isOwner && tpl.approvalStatus !== 'APPROVED');
+                                    const isEditingThis = editingTemplate?.id === tpl.id;
+                                    const isRejectingThis = rejectingTemplateId === tpl.id;
+
+                                    return (
+                                        <div
+                                            key={tpl.id}
+                                            className={`p-3.5 rounded-xl border bg-white space-y-2.5 transition ${
+                                                isEditingThis ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-slate-200'
+                                            }`}
+                                        >
+                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                <div className="space-y-1">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className="font-bold text-xs sm:text-sm text-slate-800">{tpl.title}</span>
+                                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">{tpl.frequency}</span>
+                                                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                                            tpl.approvalStatus === 'APPROVED'
+                                                                ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                                                : tpl.approvalStatus === 'REJECTED'
+                                                                    ? 'bg-rose-100 text-rose-700 border-rose-200'
+                                                                    : 'bg-amber-100 text-amber-800 border-amber-200'
+                                                        }`}>
+                                                            {tpl.approvalStatus === 'APPROVED'
+                                                                ? 'Disetujui (ACC)'
+                                                                : tpl.approvalStatus === 'REJECTED'
+                                                                    ? 'Perlu Revisi / Ditolak'
+                                                                    : 'Menunggu ACC Kabid'}
+                                                        </span>
+                                                    </div>
+                                                    <p className="text-xs text-slate-600">Target: {tpl.targetDescription} {tpl.metricTarget ? `(${tpl.metricTarget})` : ''}</p>
+                                                    <p className="text-[10px] text-slate-400">Pemilik / Pengaju: {tpl.createdByName || '-'}</p>
+                                                    {tpl.rejectionNote && (
+                                                        <p className="text-[11px] text-rose-600 italic">Catatan revisi: {tpl.rejectionNote}</p>
+                                                    )}
                                                 </div>
-                                                <p className="text-xs text-slate-600">Target: {tpl.targetDescription} {tpl.metricTarget ? `(${tpl.metricTarget})` : ''}</p>
-                                                <p className="text-[10px] text-slate-400">Pengaju: {tpl.createdByName || '-'}</p>
-                                                {tpl.rejectionNote && <p className="text-[11px] text-rose-600 italic">Alasan ditolak: {tpl.rejectionNote}</p>}
+
+                                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                                    {isKabid && tpl.approvalStatus === 'PENDING_ACC' && (
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleReviewTemplate(tpl.id, 'APPROVED')}
+                                                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                            >
+                                                                <Check size={13} /> ACC
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setRejectingTemplateId(isRejectingThis ? null : tpl.id);
+                                                                    setRejectionNoteInput(tpl.rejectionNote || '');
+                                                                }}
+                                                                className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                            >
+                                                                <XCircle size={13} /> Minta Revisi
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                    {canEditOrDelete && (
+                                                        <>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => startEditTemplate(tpl)}
+                                                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border cursor-pointer ${
+                                                                    !isKabid && tpl.approvalStatus === 'REJECTED'
+                                                                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                                                                        : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                                                                }`}
+                                                                title={!isKabid && tpl.approvalStatus === 'REJECTED' ? 'Revisi & Ajukan Ulang' : 'Edit Template'}
+                                                            >
+                                                                <Edit3 size={12} />
+                                                                <span>{!isKabid && tpl.approvalStatus === 'REJECTED' ? 'Revisi' : 'Edit'}</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleDeleteTemplate(tpl.id)}
+                                                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
+                                                                title="Hapus Template"
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                </div>
                                             </div>
 
-                                            <div className="flex items-center gap-1.5 shrink-0">
-                                                {isKabid && tpl.approvalStatus === 'PENDING_ACC' && (
-                                                    <>
+                                            {isKabid && isRejectingThis && (
+                                                <div className="pt-2.5 border-t border-rose-100 flex flex-col sm:flex-row gap-2">
+                                                    <input
+                                                        type="text"
+                                                        value={rejectionNoteInput}
+                                                        onChange={(e) => setRejectionNoteInput(e.target.value)}
+                                                        placeholder="Tulis catatan revisi atau alasan penolakan untuk staff..."
+                                                        className="flex-1 px-3 py-1.5 bg-rose-50/40 border border-rose-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-rose-300"
+                                                    />
+                                                    <div className="flex items-center gap-1.5 shrink-0">
                                                         <button
                                                             type="button"
-                                                            onClick={() => handleReviewTemplate(tpl.id, 'APPROVED')}
-                                                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                            onClick={() => handleReviewTemplate(tpl.id, 'REJECTED', rejectionNoteInput)}
+                                                            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
                                                         >
-                                                            <Check size={13} /> ACC
+                                                            Kirim Revisi
                                                         </button>
                                                         <button
                                                             type="button"
-                                                            onClick={() => handleReviewTemplate(tpl.id, 'REJECTED')}
-                                                            className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                                            onClick={() => {
+                                                                setRejectingTemplateId(null);
+                                                                setRejectionNoteInput('');
+                                                            }}
+                                                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg text-[11px] font-bold cursor-pointer"
                                                         >
-                                                            <XCircle size={13} /> Tolak
+                                                            Batal
                                                         </button>
-                                                    </>
-                                                )}
-                                                {(isKabid || (Number(tpl.createdById) === Number(user?.id) && tpl.approvalStatus !== 'APPROVED')) && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleDeleteTemplate(tpl.id)}
-                                                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
-                                                        title="Hapus Template"
-                                                    >
-                                                        <Trash2 size={14} />
-                                                    </button>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                };
+
+                                return (
+                                    <div className="space-y-4">
+                                        <div className="space-y-2.5">
+                                            <h4 className="text-xs font-black uppercase text-slate-600">
+                                                Template Rutin Saya ({myTemplates.length})
+                                            </h4>
+                                            {myTemplates.length === 0 ? (
+                                                <p className="text-xs text-slate-400 text-center py-4 bg-slate-50 rounded-xl border border-slate-200/70">
+                                                    Belum ada template kegiatan rutin milik Anda.
+                                                </p>
+                                            ) : (
+                                                myTemplates.map(renderTemplateCard)
+                                            )}
+                                        </div>
+
+                                        {isKabid && (
+                                            <div className="space-y-2.5 pt-3 border-t border-slate-200">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <h4 className="text-xs font-black uppercase text-indigo-700">
+                                                        Pengajuan &amp; Daftar Template Staff ({staffTemplates.length})
+                                                    </h4>
+                                                    <span className="text-[11px] text-slate-400">
+                                                        Template di bagian ini hanya muncul di akun masing-masing pengaju
+                                                    </span>
+                                                </div>
+                                                {staffTemplates.length === 0 ? (
+                                                    <p className="text-xs text-slate-400 text-center py-4 bg-slate-50 rounded-xl border border-slate-200/70">
+                                                        Belum ada pengajuan template dari staff.
+                                                    </p>
+                                                ) : (
+                                                    staffTemplates.map(renderTemplateCard)
                                                 )}
                                             </div>
-                                        </div>
-                                    ))
-                                )}
-                            </div>
+                                        )}
+                                    </div>
+                                );
+                            })()}
                         </div>
                     </div>
                 </div>
@@ -1482,7 +1774,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                             {!editingRoutine && approvedTemplates.length > 0 && (
                                 <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl">
                                     <label className="block text-[11px] font-bold text-indigo-900 uppercase mb-1">
-                                        Pilih Template Rutin (Disetujui Kabid)
+                                        Pilih Template Rutin Saya
                                     </label>
                                     <select
                                         value={routineForm.templateId}
