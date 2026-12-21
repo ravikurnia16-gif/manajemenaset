@@ -64,13 +64,21 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const defWeek = getDefaultWeek(effectiveDate);
     const [periodStart, setPeriodStart] = useState(defWeek.periodStart);
     const [periodEnd, setPeriodEnd] = useState(defWeek.periodEnd);
-    const isFriday = dayjs(effectiveDate || undefined).day() === 5;
+    const [nextWeekWindow, setNextWeekWindow] = useState(() => ({
+        isOpen: dayjs(effectiveDate || undefined).day() === 5,
+        isFridayHoliday: false,
+        fridayHolidayReason: null
+    }));
 
     useEffect(() => {
         if (!effectiveDate) return;
         const nextWeek = getDefaultWeek(effectiveDate);
         setPeriodStart(nextWeek.periodStart);
         setPeriodEnd(nextWeek.periodEnd);
+        setNextWeekWindow((prev) => ({
+            ...prev,
+            isOpen: dayjs(effectiveDate).day() === 5 || (dayjs(effectiveDate).day() === 4 && prev.isFridayHoliday)
+        }));
     }, [effectiveDate]);
     const [routines, setRoutines] = useState([]);
     const [incidentals, setIncidentals] = useState([]);
@@ -179,6 +187,13 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
             setDecisionsNeeded(res.data?.decisionsNeeded || []);
             setNextWeekPlans(res.data?.nextWeekPlans || []);
             setRoutineTemplates(res.data?.routineTemplates || []);
+            if (typeof res.data?.isNextWeekPlanOpen === 'boolean') {
+                setNextWeekWindow({
+                    isOpen: res.data.isNextWeekPlanOpen,
+                    isFridayHoliday: Boolean(res.data?.isFridayHoliday),
+                    fridayHolidayReason: res.data?.fridayHolidayReason || null
+                });
+            }
         } catch (err) {
             console.error('Failed to fetch non-project activities:', err);
         } finally {
@@ -1169,17 +1184,22 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                         </div>
                     </div>
 
-                    {/* SECTION 4: RENCANA KERJA PEKAN DEPAN (MUNCUL HARI JUMAT SAJA) */}
-                    {isFriday && (
+                    {/* SECTION 4: RENCANA KERJA PEKAN DEPAN (DIBUKA HARI JUMAT ATAU KAMIS JIKA JUMAT LIBUR NASIONAL) */}
+                    {nextWeekWindow.isOpen && (
                     <div className="bg-white rounded-2xl border border-indigo-200/80 shadow-2xs overflow-hidden">
                         <div className="px-4 sm:px-5 py-3.5 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between gap-2">
                             <div>
-                                <h3 className="text-sm font-black text-indigo-900 flex items-center gap-1.5">
+                                <h3 className="text-sm font-black text-indigo-900 flex flex-wrap items-center gap-1.5">
                                     <Calendar size={16} className="text-indigo-600" />
-                                    Rencana Kerja Pekan Depan ({nextWeekPlans.length})
+                                    <span>Rencana Kerja Pekan Depan ({nextWeekPlans.length})</span>
+                                    {nextWeekWindow.isFridayHoliday && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                            Dibuka Kamis (Jumat Libur: {nextWeekWindow.fridayHolidayReason})
+                                        </span>
+                                    )}
                                 </h3>
                                 <p className="text-[11px] text-indigo-800">
-                                    Untuk kegiatan pekan depan di luar Proyek/Rutin (otomatis masuk Tabel 5 Laporan Pekanan hari Jumat).
+                                    Diisi oleh staff terkait pada hari Jumat (atau Kamis jika Jumat libur nasional) untuk masuk ke Tabel 5 Target Pekan Depan Laporan Pekanan.
                                 </p>
                             </div>
                             <button
@@ -1194,7 +1214,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                         <div className="p-4">
                             {nextWeekPlans.length === 0 ? (
                                 <p className="text-xs text-slate-400 text-center py-5">
-                                    Belum ada rencana tambahan pekan depan. (Lanjutan Proyek &amp; Rutin aktif otomatis masuk ke Laporan Pekanan.)
+                                    Belum ada rencana kerja pekan depan yang dibuat oleh staff terkait.
                                 </p>
                             ) : (
                                 <div className="overflow-x-auto">
@@ -1341,7 +1361,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                     {editingNextWeekPlan ? 'Edit Rencana Pekan Depan' : 'Tambah Rencana Pekan Depan'}
                                 </h3>
                                 <p className="text-xs text-slate-500 mt-0.5">
-                                    Otomatis masuk ke Tabel 5 Laporan Pekanan hari Jumat.
+                                    Masuk ke Tabel Target Pekan Depan pada Laporan Pekanan Bidang Sarana.
                                 </p>
                             </div>
                             <button type="button" onClick={() => setShowNextWeekModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer">

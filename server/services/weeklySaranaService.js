@@ -6,6 +6,7 @@ const ExcelJS = require('exceljs');
 const xlsx = require('xlsx');
 const aiService = require('./aiService');
 const { sendMessage } = require('./whatsappService');
+const { isHolidayOrWeekend } = require('../utils/holidayHelper');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -143,6 +144,32 @@ function getWeekRangeWIB(refDate = null) {
         periodStart: monday.format('YYYY-MM-DD'),
         periodEnd: friday.format('YYYY-MM-DD'),
         nowWib: base
+    };
+}
+
+/**
+ * Cek jendela pengisian Rencana Kerja Pekan Depan:
+ * dibuka pada hari Jumat, atau hari Kamis apabila hari Jumat pada pekan tersebut libur nasional/kalender.
+ */
+async function getWeeklyReportingWindowInfo(refDate = null) {
+    const range = getWeekRangeWIB(refDate);
+    const nowWib = range.nowWib;
+    const day = nowWib.day(); // 0=Min, 1=Sen, ..., 4=Kam, 5=Jum, 6=Sab
+    const fridayDate = dayjs.tz(`${range.periodEnd} 09:00:00`, WIB_TZ);
+    const fridayHolidayCheck = await isHolidayOrWeekend(fridayDate, prisma);
+    const isFridayHoliday = Boolean(fridayHolidayCheck?.isHoliday);
+    const fridayHolidayReason = isFridayHoliday ? (fridayHolidayCheck.reason || 'Libur Nasional') : null;
+    const isFriday = day === 5;
+    const isThursday = day === 4;
+    const isNextWeekPlanOpen = isFriday || (isThursday && isFridayHoliday);
+    return {
+        ...range,
+        day,
+        isFriday,
+        isThursday,
+        isFridayHoliday,
+        fridayHolidayReason,
+        isNextWeekPlanOpen
     };
 }
 
@@ -1856,7 +1883,7 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
         };
     const todayYmd = range.nowWib.format('YYYY-MM-DD');
 
-    const [rawRoutines, incidentals, obstacles, routineTemplates, nextWeekPlans, decisionsNeeded] = await Promise.all([
+    const [rawRoutines, incidentals, obstacles, routineTemplates, nextWeekPlans, decisionsNeeded, windowInfo] = await Promise.all([
         prisma.saranaRoutineActivity.findMany({
             where: routineWhere,
             include: { template: { select: { id: true, title: true, metricTarget: true, approvalStatus: true } } },
@@ -1878,7 +1905,8 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
         prisma.saranaDecisionNeeded.findMany({
             where,
             orderBy: [{ createdAt: 'desc' }]
-        })
+        }),
+        getWeeklyReportingWindowInfo()
     ]);
 
     const routines = rawRoutines.map((r) => ({
@@ -1893,6 +1921,11 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
         periodStart: pStart,
         periodEnd: pEnd,
         canViewAll: kabid,
+        isNextWeekPlanOpen: windowInfo.isNextWeekPlanOpen,
+        isFriday: windowInfo.isFriday,
+        isThursday: windowInfo.isThursday,
+        isFridayHoliday: windowInfo.isFridayHoliday,
+        fridayHolidayReason: windowInfo.fridayHolidayReason,
         routines,
         incidentals,
         obstacles,
@@ -1903,9 +1936,12 @@ async function listNonProjectActivities({ periodStart, periodEnd, user }) {
 }
 
 async function createNextWeekPlan(data, user) {
-    const range = getWeekRangeWIB();
-    if (range.nowWib.day() !== 5) {
-        throw Object.assign(new Error('Penyusunan Rencana Kerja Pekan Depan hanya dibuka pada hari Jumat.'), { statusCode: 400 });
+    const windowInfo = await getWeeklyReportingWindowInfo();
+    if (!windowInfo.isNextWeekPlanOpen) {
+        const msg = windowInfo.isFridayHoliday
+            ? `Penyusunan Rencana Kerja Pekan Depan dibuka pada hari Kamis (karena Jumat libur nasional: ${windowInfo.fridayHolidayReason}) atau hari Jumat.`
+            : 'Penyusunan Rencana Kerja Pekan Depan hanya dibuka pada hari Jumat (atau hari Kamis jika Jumat libur nasional).';
+        throw Object.assign(new Error(msg), { statusCode: 400 });
     }
     if (!data.activityName || !String(data.activityName).trim()) {
         throw Object.assign(new Error('Nama kegiatan rencana pekan depan wajib diisi.'), { statusCode: 400 });
@@ -1919,8 +1955,8 @@ async function createNextWeekPlan(data, user) {
             activityName: String(data.activityName).trim(),
             target: String(data.target).trim(),
             estimatedFinish: data.estimatedFinish ? String(data.estimatedFinish).trim() : 'Pekan depan',
-            periodStart: data.periodStart || range.periodStart,
-            periodEnd: data.periodEnd || range.periodEnd,
+            periodStart: data.periodStart || windowInfo.periodStart,
+            periodEnd: data.periodEnd || windowInfo.periodEnd,
             createdById: user?.id || null,
             createdByName: user?.name || user?.username || null
         }
@@ -2476,7 +2512,12 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
         if (pp.projectName) prevByName.set(String(pp.projectName).toLowerCase().trim(), pp);
     }
 
-    const annualProjectsJson = projects.map((proj) => {
+    // Hanya tarik proyek yang memiliki update/log progress pada periode pekan ini (periodStart..periodEnd)
+    const projectsWithWeeklyProgress = projects.filter((proj) =>
+        (proj.steps || []).some((st) => Array.isArray(st.logs) && st.logs.length > 0)
+    );
+
+    const annualProjectsJson = projectsWithWeeklyProgress.map((proj) => {
         const acc = computeProjectProgress(proj.steps);
         const prev = prevByProjectId.get(proj.id) || prevByName.get(proj.name.toLowerCase().trim());
         const lastWeekProgress = prev?.thisWeekProgress || '-';
@@ -2631,46 +2672,8 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
     });
 
     // Rencana Kerja Pekan Depan:
-    // 1. Proyek -> ambil sub-langkah / langkah yang belum selesai (< 100%)
-    // 2. Non-Proyek -> ambil rutin aktif & insidentil yang belum selesai
-    const nextWeekTargetsJson = [];
-    for (const proj of projects) {
-        const unfinishedSteps = proj.steps.filter((s) => (s.progressPercent || 0) < 100 && s.status !== 'SELESAI');
-        if (unfinishedSteps.length > 0) {
-            const nextStep = unfinishedSteps[0];
-            const unfinishedSubs = (nextStep.subSteps || []).filter((sub) => (sub.progressPercent || 0) < 100 && sub.status !== 'SELESAI');
-            const targetItem = unfinishedSubs.length > 0 ? unfinishedSubs[0] : nextStep;
-            const estDate = targetItem.estimatedFinishDate || nextStep.estimatedFinishDate || proj.targetFinishDate;
-            nextWeekTargetsJson.push({
-                category: 'Proyek',
-                activityName: proj.name,
-                target: unfinishedSubs.length > 0 ? `${nextStep.title} — ${targetItem.title}` : nextStep.title,
-                estimatedFinish: estDate
-                    ? dayjs(estDate).locale('id').format('D MMMM YYYY')
-                    : 'Belum ditetapkan'
-            });
-        }
-    }
-    for (const r of routines) {
-        if (r.frequency === 'HARIAN' || r.frequency === 'MINGGUAN' || r.status !== 'SELESAI') {
-            nextWeekTargetsJson.push({
-                category: 'Non Proyek',
-                activityName: r.title,
-                target: r.targetDescription || r.title,
-                estimatedFinish: r.frequency === 'HARIAN' ? 'Sepanjang hari' : 'Pekan depan'
-            });
-        }
-    }
-    for (const inc of incidentals) {
-        if (inc.status !== 'SELESAI') {
-            nextWeekTargetsJson.push({
-                category: 'Non Proyek',
-                activityName: `Tindak Lanjut: ${SOURCE_LABELS[inc.requestSource] || inc.requestSource}`,
-                target: inc.summary,
-                estimatedFinish: inc.status === 'MENUNGGU_KEPUTUSAN' ? 'Menunggu keputusan' : 'Pekan depan'
-            });
-        }
-    }
+    // Hanya diambil dari target pekan depan yang dibuat langsung oleh staff terkait (SaranaNextWeekPlan),
+    // tidak di-generate otomatis dari daftar Proyek maupun Non Proyek.
     const customNextWeekPlans = await prisma.saranaNextWeekPlan.findMany({
         where: {
             periodStart: { lte: pEnd },
@@ -2678,14 +2681,14 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
         },
         orderBy: [{ createdAt: 'asc' }]
     });
-    for (const nwp of customNextWeekPlans) {
-        nextWeekTargetsJson.push({
-            category: nwp.category || 'Non Proyek',
-            activityName: nwp.activityName,
-            target: nwp.target,
-            estimatedFinish: nwp.estimatedFinish || 'Pekan depan'
-        });
-    }
+    const nextWeekTargetsJson = customNextWeekPlans.map((nwp) => ({
+        planId: nwp.id,
+        category: nwp.category || 'Non Proyek',
+        activityName: nwp.activityName,
+        target: nwp.target,
+        estimatedFinish: nwp.estimatedFinish || 'Pekan depan',
+        createdByName: nwp.createdByName || '-'
+    }));
 
     // Hal yang Perlu Keputusan -> tarik dari SaranaDecisionNeeded + insidentil berstatus MENUNGGU_KEPUTUSAN
     const customDecisions = await prisma.saranaDecisionNeeded.findMany({

@@ -104,65 +104,22 @@ export default function WorkPlanTab({
     const [selectedStaffFilter, setSelectedStaffFilter] = useState('ALL');
     const [showProjectPicker, setShowProjectPicker] = useState(false);
 
-    // Auto-pulled plans from Proyek Tahunan & Non Proyek + multi-row state for adding multiple plans
-    const [autoSourcePlans, setAutoSourcePlans] = useState([]);
+    // Picker options untuk form rencana kerja manual + multi-row state for adding multiple plans
     const [projectPickOptions, setProjectPickOptions] = useState([]);
     const [routinePickOptions, setRoutinePickOptions] = useState([]);
     const [incidentalPickOptions, setIncidentalPickOptions] = useState([]);
-    const [loadingAutoSources, setLoadingAutoSources] = useState(false);
     const [multiPlanRows, setMultiPlanRows] = useState([]);
 
     useEffect(() => {
         let mounted = true;
-        const loadAutoSources = async () => {
-            setLoadingAutoSources(true);
+        const loadPickerOptions = async () => {
             try {
                 const [projRes, nonProjRes] = await Promise.all([
                     api.get('/weekly-sarana/projects').catch(() => ({ data: { projects: [] } })),
                     api.get('/weekly-sarana/non-project').catch(() => ({ data: {} }))
                 ]);
                 if (!mounted) return;
-                const rows = [];
                 const projs = projRes.data?.projects || [];
-                projs.forEach((p) => {
-                    const unfinished = (p.steps || []).filter((s) => (s.progressPercent || 0) < 100 && s.status !== 'SELESAI');
-                    if (unfinished.length > 0) {
-                        const st = unfinished[0];
-                        const subs = (st.subSteps || []).filter((sub) => (sub.progressPercent || 0) < 100 && sub.status !== 'SELESAI');
-                        const targetObj = subs.length > 0 ? subs[0] : st;
-                        const estDate = targetObj.estimatedFinishDate || st.estimatedFinishDate || p.targetFinishDate;
-                        rows.push({
-                            category: 'Proyek',
-                            activityName: p.name,
-                            target: subs.length > 0 ? `${st.title} — ${targetObj.title}` : st.title,
-                            estimatedFinish: estDate ? dayjs(estDate).format('DD MMM YYYY') : 'Belum ditetapkan'
-                        });
-                    }
-                });
-                const routines = nonProjRes.data?.routines || [];
-                routines.forEach((r) => {
-                    if (r.frequency === 'HARIAN' || r.frequency === 'MINGGUAN' || r.status !== 'SELESAI') {
-                        rows.push({
-                            category: 'Non Proyek (Rutin)',
-                            activityName: r.title,
-                            target: r.targetDescription || r.title,
-                            estimatedFinish: r.frequency === 'HARIAN' ? 'Sepanjang hari' : 'Pekan depan'
-                        });
-                    }
-                });
-                const incidentals = nonProjRes.data?.incidentals || [];
-                incidentals.forEach((inc) => {
-                    if (inc.status !== 'SELESAI') {
-                        rows.push({
-                            category: 'Non Proyek (Insidentil)',
-                            activityName: inc.summary,
-                            target: `Tindak lanjut (${inc.requestSource || 'Lapangan'})`,
-                            estimatedFinish: inc.status === 'MENUNGGU_KEPUTUSAN' ? 'Menunggu keputusan' : 'Pekan depan'
-                        });
-                    }
-                });
-                setAutoSourcePlans(rows);
-
                 const pOpts = [];
                 projs.forEach((p) => {
                     const steps = p.steps || [];
@@ -224,11 +181,11 @@ export default function WorkPlanTab({
                         target: `Tindak lanjut segera (${inc.requestSource || 'Lapangan'})`
                     }));
                 setIncidentalPickOptions(incOpts);
-            } finally {
-                if (mounted) setLoadingAutoSources(false);
+            } catch {
+                // ignore picker load error
             }
         };
-        loadAutoSources();
+        loadPickerOptions();
         return () => { mounted = false; };
     }, []);
 
@@ -1320,60 +1277,6 @@ export default function WorkPlanTab({
                         onChange={(e) => setSearchQuery(e.target.value)}
                         className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none focus:bg-white focus:border-violet-500 transition-all"
                     />
-                </div>
-            </div>
-
-            {/* RENCANA OTOMATIS DARI PROYEK & NON PROYEK */}
-            <div className="bg-white rounded-2xl border border-indigo-200/80 shadow-2xs overflow-hidden">
-                <div className="px-4 py-3 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between gap-2">
-                    <div>
-                        <h3 className="text-xs sm:text-sm font-black text-indigo-900">
-                            Rencana Kerja Otomatis dari Proyek &amp; Non Proyek ({autoSourcePlans.length})
-                        </h3>
-                        <p className="text-[11px] text-indigo-700">
-                            Diambil otomatis dari langkah Proyek Tahunan (&lt;100%) serta pekerjaan Rutin &amp; Insidentil yang masih berjalan.
-                        </p>
-                    </div>
-                </div>
-                <div className="p-3 sm:p-4">
-                    {loadingAutoSources ? (
-                        <div className="py-4 text-center text-xs text-slate-400">Memuat rencana dari Proyek &amp; Non Proyek...</div>
-                    ) : autoSourcePlans.length === 0 ? (
-                        <div className="py-4 text-center text-xs text-slate-400">Belum ada rencana lanjutan dari Proyek maupun Non Proyek.</div>
-                    ) : (
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-xs text-left border-collapse">
-                                <thead>
-                                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                                        <th className="p-2 w-10">No</th>
-                                        <th className="p-2 w-40">Jenis</th>
-                                        <th className="p-2">Nama Kegiatan</th>
-                                        <th className="p-2">Target</th>
-                                        <th className="p-2 w-36">Perkiraan Selesai</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100">
-                                    {autoSourcePlans.map((row, idx) => (
-                                        <tr key={idx} className="hover:bg-slate-50/60">
-                                            <td className="p-2 font-mono text-slate-400">{idx + 1}</td>
-                                            <td className="p-2">
-                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                                    row.category.startsWith('Proyek')
-                                                        ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                                }`}>
-                                                    {row.category}
-                                                </span>
-                                            </td>
-                                            <td className="p-2 font-bold text-slate-800">{row.activityName}</td>
-                                            <td className="p-2 text-slate-600">{row.target}</td>
-                                            <td className="p-2 text-slate-700 font-medium">{row.estimatedFinish}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
                 </div>
             </div>
 
