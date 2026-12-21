@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
+import 'dayjs/locale/id';
 import api from '../../../lib/axios';
 import { getMediaUrl } from '../../../lib/media';
 
@@ -85,6 +86,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const [obstacles, setObstacles] = useState([]);
     const [decisionsNeeded, setDecisionsNeeded] = useState([]);
     const [nextWeekPlans, setNextWeekPlans] = useState([]);
+    const [annualProjects, setAnnualProjects] = useState([]);
     const [routineTemplates, setRoutineTemplates] = useState([]);
     const [routineOwnerFilter, setRoutineOwnerFilter] = useState('ALL'); // 'ALL' | 'MINE' (for Kabid)
     const [expandedRoutineLogs, setExpandedRoutineLogs] = useState({});
@@ -167,6 +169,8 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     // Next Week Plan Modal
     const [showNextWeekModal, setShowNextWeekModal] = useState(false);
     const [editingNextWeekPlan, setEditingNextWeekPlan] = useState(null);
+    const [selectedNextWeekProjectId, setSelectedNextWeekProjectId] = useState('');
+    const [selectedProjectItemKeys, setSelectedProjectItemKeys] = useState([]);
     const [nextWeekForm, setNextWeekForm] = useState({
         category: 'Non Proyek',
         activityName: '',
@@ -178,14 +182,18 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const fetchActivities = useCallback(async () => {
         setLoading(true);
         try {
-            const res = await api.get('/weekly-sarana/non-project', {
-                params: { periodStart, periodEnd }
-            });
+            const [res, projRes] = await Promise.all([
+                api.get('/weekly-sarana/non-project', {
+                    params: { periodStart, periodEnd }
+                }),
+                api.get('/weekly-sarana/projects').catch(() => ({ data: { projects: [] } }))
+            ]);
             setRoutines(res.data?.routines || []);
             setIncidentals(res.data?.incidentals || []);
             setObstacles(res.data?.obstacles || []);
             setDecisionsNeeded(res.data?.decisionsNeeded || []);
             setNextWeekPlans(res.data?.nextWeekPlans || []);
+            setAnnualProjects(projRes.data?.projects || []);
             setRoutineTemplates(res.data?.routineTemplates || []);
             if (typeof res.data?.isNextWeekPlanOpen === 'boolean') {
                 setNextWeekWindow({
@@ -233,9 +241,120 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
         return routines;
     }, [isKabid, routines, routineOwnerFilter, user?.id]);
 
+    const availablePlanProjects = useMemo(
+        () => annualProjects.filter((p) => p.status !== 'DRAFT'),
+        [annualProjects]
+    );
+
+    const selectedNextWeekProject = useMemo(
+        () => availablePlanProjects.find((p) => String(p.id) === String(selectedNextWeekProjectId)) || null,
+        [availablePlanProjects, selectedNextWeekProjectId]
+    );
+
+    const buildProjectChecklist = useCallback((proj) => {
+        if (!proj) return { groups: [], flatItems: [] };
+        const groups = [];
+        const flatItems = [];
+        (proj.steps || []).forEach((st, idx) => {
+            const subs = Array.isArray(st.subSteps) ? st.subSteps : [];
+            if (subs.length > 0) {
+                const items = subs.map((sub) => {
+                    const it = {
+                        key: `sub-${sub.id}`,
+                        label: `${st.title} / ${sub.title}`,
+                        displayTitle: sub.title,
+                        progress: sub.progressPercent || 0,
+                        status: sub.status || 'ON_PROGRESS',
+                        picName: sub.picName || '',
+                        isMine: Number(sub.picUserId) === Number(user?.id),
+                        estDate: sub.estimatedFinishDate || st.estimatedFinishDate || proj.targetFinishDate || null
+                    };
+                    flatItems.push(it);
+                    return it;
+                });
+                groups.push({ type: 'GROUP', stepId: st.id, stepOrder: idx + 1, stepTitle: st.title, items });
+            } else {
+                const it = {
+                    key: `step-${st.id}`,
+                    label: st.title,
+                    displayTitle: st.title,
+                    progress: st.progressPercent || 0,
+                    status: st.status || 'ON_PROGRESS',
+                    picName: st.picName || '',
+                    isMine: Number(st.picUserId) === Number(user?.id),
+                    estDate: st.estimatedFinishDate || proj.targetFinishDate || null
+                };
+                flatItems.push(it);
+                groups.push({ type: 'SINGLE', stepId: st.id, stepOrder: idx + 1, item: it });
+            }
+        });
+        return { groups, flatItems };
+    }, [user?.id]);
+
+    const selectedProjectChecklist = useMemo(
+        () => buildProjectChecklist(selectedNextWeekProject),
+        [buildProjectChecklist, selectedNextWeekProject]
+    );
+
+    const applyNextWeekProjectSelection = (nextKeys, proj, flatItems) => {
+        setSelectedProjectItemKeys(nextKeys);
+        const keySet = new Set(nextKeys);
+        const chosen = flatItems.filter((it) => keySet.has(it.key));
+        const formattedTarget = chosen.length === 0
+            ? ''
+            : (chosen.length === 1
+                ? chosen[0].label
+                : chosen.map((it, i) => `${i + 1}. ${it.label}`).join('\n'));
+        const validDates = chosen
+            .map((it) => it.estDate)
+            .filter(Boolean)
+            .map((d) => dayjs(d))
+            .filter((d) => d.isValid());
+        const latestEst = validDates.length > 0
+            ? validDates.reduce((max, cur) => (cur.isAfter(max) ? cur : max))
+            : (proj?.targetFinishDate && dayjs(proj.targetFinishDate).isValid() ? dayjs(proj.targetFinishDate) : null);
+
+        setNextWeekForm((prev) => ({
+            ...prev,
+            category: 'Proyek',
+            activityName: proj?.name || prev.activityName,
+            target: formattedTarget,
+            estimatedFinish: latestEst ? latestEst.locale('id').format('D MMMM YYYY') : prev.estimatedFinish
+        }));
+    };
+
+    const handleSelectNextWeekProject = (projectIdStr) => {
+        setSelectedNextWeekProjectId(projectIdStr);
+        setSelectedProjectItemKeys([]);
+        if (!projectIdStr) return;
+        const proj = availablePlanProjects.find((p) => String(p.id) === String(projectIdStr));
+        if (!proj) return;
+        const projEst = proj.targetFinishDate && dayjs(proj.targetFinishDate).isValid()
+            ? dayjs(proj.targetFinishDate).locale('id').format('D MMMM YYYY')
+            : '';
+        setNextWeekForm((prev) => ({
+            ...prev,
+            category: 'Proyek',
+            activityName: proj.name,
+            target: editingNextWeekPlan ? prev.target : '',
+            estimatedFinish: prev.estimatedFinish || projEst
+        }));
+    };
+
+    const toggleNextWeekProjectItem = (itemKey) => {
+        if (!selectedNextWeekProject) return;
+        const exists = selectedProjectItemKeys.includes(itemKey);
+        const nextKeys = exists
+            ? selectedProjectItemKeys.filter((k) => k !== itemKey)
+            : [...selectedProjectItemKeys, itemKey];
+        applyNextWeekProjectSelection(nextKeys, selectedNextWeekProject, selectedProjectChecklist.flatItems);
+    };
+
     // --- Next Week Plan Handlers ---
     const openCreateNextWeek = () => {
         setEditingNextWeekPlan(null);
+        setSelectedNextWeekProjectId('');
+        setSelectedProjectItemKeys([]);
         setNextWeekForm({
             category: 'Non Proyek',
             activityName: '',
@@ -247,6 +366,26 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
 
     const openEditNextWeek = (plan) => {
         setEditingNextWeekPlan(plan);
+        const matchedProj = (plan.category === 'Proyek')
+            ? availablePlanProjects.find(
+                (p) => String(p.name || '').toLowerCase().trim() === String(plan.activityName || '').toLowerCase().trim()
+            )
+            : null;
+        if (matchedProj) {
+            setSelectedNextWeekProjectId(String(matchedProj.id));
+            const { flatItems } = buildProjectChecklist(matchedProj);
+            const targetLines = String(plan.target || '')
+                .split('\n')
+                .map((l) => l.replace(/^\s*(?:\d+\.|[-•*])\s*/, '').trim().toLowerCase())
+                .filter(Boolean);
+            const matchedKeys = flatItems
+                .filter((it) => targetLines.includes(it.label.toLowerCase()))
+                .map((it) => it.key);
+            setSelectedProjectItemKeys(matchedKeys);
+        } else {
+            setSelectedNextWeekProjectId('');
+            setSelectedProjectItemKeys([]);
+        }
         setNextWeekForm({
             category: plan.category || 'Non Proyek',
             activityName: plan.activityName || '',
@@ -506,7 +645,16 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
 
     const handleSelectTemplateInForm = (tplId) => {
         if (!tplId) {
-            setRoutineForm((prev) => ({ ...prev, templateId: '' }));
+            setRoutineForm((prev) => ({
+                ...prev,
+                templateId: '',
+                title: '',
+                targetDescription: '',
+                frequency: 'MINGGUAN',
+                metricType: 'JUMLAH',
+                metricTarget: '',
+                status: 'ON_PROGRESS'
+            }));
             return;
         }
         const unfinished = findUnfinishedRoutineForTemplate(tplId);
@@ -523,7 +671,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                 targetDescription: found.targetDescription,
                 frequency: found.frequency,
                 metricType: found.metricType,
-                status: found.frequency === 'SESUAI_KEBUTUHAN' ? 'SELESAI' : prev.status,
+                status: found.frequency === 'SESUAI_KEBUTUHAN' ? 'SELESAI' : 'ON_PROGRESS',
                 metricTarget: found.metricTarget || (found.frequency === 'SESUAI_KEBUTUHAN' ? 'Sesuai Permintaan' : found.metricType === 'PERSENTASE' ? '100%' : '')
             }));
         }
@@ -532,6 +680,10 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
     const handleSaveRoutine = async (e) => {
         e.preventDefault();
         if (savingRoutine) return;
+        if (!editingRoutine && !routineForm.templateId) {
+            alert('Silakan pilih Template Rutin Saya yang sudah di-ACC terlebih dahulu.');
+            return;
+        }
         setSavingRoutine(true);
         try {
             const fd = new FormData();
@@ -818,7 +970,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                         <CheckCircle2 size={16} className="text-emerald-600" />
                                         Pekerjaan Rutin ({visibleRoutines.length})
                                     </h3>
-                                    <p className="text-[11px] text-emerald-700">Target rutin, frekuensi, ukuran capaian &amp; foto bukti.</p>
+                                    <p className="text-[11px] text-emerald-700">Diisi dari Template Rutin Saya yang sudah di-ACC, beserta capaian &amp; foto bukti.</p>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                     {isKabid && (
@@ -1248,7 +1400,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                                             {plan.activityName}
                                                             <div className="text-[10px] font-normal text-slate-400">Oleh: {plan.createdByName || '-'}</div>
                                                         </td>
-                                                        <td className="p-2.5 text-slate-600">{plan.target}</td>
+                                                        <td className="p-2.5 text-slate-600 whitespace-pre-line">{plan.target}</td>
                                                         <td className="p-2.5 text-slate-700 font-medium">{plan.estimatedFinish || 'Pekan depan'}</td>
                                                         <td className="p-2.5 text-right">
                                                             {canModify && (
@@ -1354,7 +1506,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
             {/* Modal Rencana Kerja Pekan Depan */}
             {showNextWeekModal && (
                 <div className="fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden my-auto">
+                    <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden my-auto">
                         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
                             <div>
                                 <h3 className="text-base font-extrabold text-slate-800">
@@ -1369,18 +1521,207 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                             </button>
                         </div>
 
-                        <form onSubmit={handleSaveNextWeek} className="p-5 space-y-3.5">
+                        <form onSubmit={handleSaveNextWeek} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
                             <div>
                                 <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Jenis Kegiatan</label>
                                 <select
                                     value={nextWeekForm.category}
-                                    onChange={(e) => setNextWeekForm({ ...nextWeekForm, category: e.target.value })}
+                                    onChange={(e) => {
+                                        const nextCat = e.target.value;
+                                        if (nextCat !== 'Proyek') {
+                                            setSelectedNextWeekProjectId('');
+                                            setSelectedProjectItemKeys([]);
+                                        }
+                                        setNextWeekForm({ ...nextWeekForm, category: nextCat });
+                                    }}
                                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-indigo-500"
                                 >
                                     <option value="Non Proyek">Non Proyek</option>
                                     <option value="Proyek">Proyek</option>
                                 </select>
                             </div>
+
+                            {nextWeekForm.category === 'Proyek' && (
+                                <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-3">
+                                    <div>
+                                        <label className="block text-[11px] font-bold text-blue-900 uppercase mb-1">
+                                            Pilih Proyek Tahunan (Bisa Pilih Beberapa Langkah / Sub-langkah)
+                                        </label>
+                                        <select
+                                            value={selectedNextWeekProjectId}
+                                            onChange={(e) => handleSelectNextWeekProject(e.target.value)}
+                                            className="w-full px-3 py-2 bg-white border border-blue-200 rounded-lg text-xs font-bold outline-none"
+                                        >
+                                            <option value="">-- Pilih Proyek Tahunan (atau ketik manual) --</option>
+                                            {availablePlanProjects.map((p) => (
+                                                <option key={p.id} value={String(p.id)}>
+                                                    {p.name} ({p.accumulatedProgress || 0}%)
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    {selectedNextWeekProject && (
+                                        <div className="space-y-2">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <span className="text-[11px] font-bold text-blue-800">
+                                                    Centang Langkah / Sub-langkah ({selectedProjectItemKeys.length} dipilih):
+                                                </span>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {selectedProjectChecklist.flatItems.some((it) => it.isMine && it.progress < 100) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const myKeys = selectedProjectChecklist.flatItems
+                                                                    .filter((it) => it.isMine && it.progress < 100)
+                                                                    .map((it) => it.key);
+                                                                applyNextWeekProjectSelection(myKeys, selectedNextWeekProject, selectedProjectChecklist.flatItems);
+                                                            }}
+                                                            className="px-2 py-1 bg-indigo-100 hover:bg-indigo-200 text-indigo-800 rounded-lg text-[10px] font-bold cursor-pointer"
+                                                        >
+                                                            Pilih Tugas Saya (&lt;100%)
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            const unfinishedKeys = selectedProjectChecklist.flatItems
+                                                                .filter((it) => it.progress < 100)
+                                                                .map((it) => it.key);
+                                                            applyNextWeekProjectSelection(unfinishedKeys, selectedNextWeekProject, selectedProjectChecklist.flatItems);
+                                                        }}
+                                                        className="px-2 py-1 bg-white hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[10px] font-bold cursor-pointer"
+                                                    >
+                                                        Pilih Semua (&lt;100%)
+                                                    </button>
+                                                    {selectedProjectItemKeys.length > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => applyNextWeekProjectSelection([], selectedNextWeekProject, selectedProjectChecklist.flatItems)}
+                                                            className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg text-[10px] font-bold cursor-pointer"
+                                                        >
+                                                            Kosongkan
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {selectedProjectChecklist.flatItems.length === 0 ? (
+                                                <p className="text-[11px] text-slate-500 italic bg-white p-2.5 rounded-lg border border-blue-100">
+                                                    Belum ada langkah atau sub-langkah pada proyek ini yang tersedia untuk Anda.
+                                                </p>
+                                            ) : (
+                                                <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                                                    {selectedProjectChecklist.groups.map((grp) => {
+                                                        if (grp.type === 'SINGLE') {
+                                                            const it = grp.item;
+                                                            const checked = selectedProjectItemKeys.includes(it.key);
+                                                            return (
+                                                                <label
+                                                                    key={it.key}
+                                                                    className={`flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer transition text-xs ${
+                                                                        checked
+                                                                            ? 'bg-white border-blue-400 ring-1 ring-blue-200'
+                                                                            : 'bg-white/80 border-slate-200 hover:border-blue-300'
+                                                                    }`}
+                                                                >
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={checked}
+                                                                        onChange={() => toggleNextWeekProjectItem(it.key)}
+                                                                        className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                                                    />
+                                                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                                            <span className="font-bold text-slate-800">{grp.stepOrder}. {it.displayTitle}</span>
+                                                                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                                                                it.progress >= 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
+                                                                            }`}>
+                                                                                {it.progress}%
+                                                                            </span>
+                                                                            {it.isMine && (
+                                                                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-700">PIC Anda</span>
+                                                                            )}
+                                                                        </div>
+                                                                        <div className="text-[10px] text-slate-500 flex flex-wrap gap-2">
+                                                                            {it.picName && <span>PIC: {it.picName}</span>}
+                                                                            {it.estDate && <span>Target: {dayjs(it.estDate).locale('id').format('DD MMM YYYY')}</span>}
+                                                                        </div>
+                                                                    </div>
+                                                                </label>
+                                                            );
+                                                        }
+
+                                                        const groupAllSelected = grp.items.every((it) => selectedProjectItemKeys.includes(it.key));
+                                                        return (
+                                                            <div key={grp.stepId} className="p-2.5 rounded-lg bg-white border border-slate-200 space-y-1.5">
+                                                                <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100">
+                                                                    <span className="text-[11px] font-extrabold text-slate-700">
+                                                                        Langkah {grp.stepOrder}: {grp.stepTitle}
+                                                                    </span>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            const grpKeys = grp.items.map((it) => it.key);
+                                                                            const nextKeys = groupAllSelected
+                                                                                ? selectedProjectItemKeys.filter((k) => !grpKeys.includes(k))
+                                                                                : [...new Set([...selectedProjectItemKeys, ...grpKeys])];
+                                                                            applyNextWeekProjectSelection(nextKeys, selectedNextWeekProject, selectedProjectChecklist.flatItems);
+                                                                        }}
+                                                                        className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer shrink-0"
+                                                                    >
+                                                                        {groupAllSelected ? 'Batal Semua Sub' : 'Pilih Semua Sub'}
+                                                                    </button>
+                                                                </div>
+                                                                <div className="space-y-1 pl-1">
+                                                                    {grp.items.map((it) => {
+                                                                        const checked = selectedProjectItemKeys.includes(it.key);
+                                                                        return (
+                                                                            <label
+                                                                                key={it.key}
+                                                                                className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition text-xs ${
+                                                                                    checked
+                                                                                        ? 'bg-blue-50/70 border-blue-300'
+                                                                                        : 'bg-slate-50/60 border-slate-100 hover:border-blue-200'
+                                                                                }`}
+                                                                            >
+                                                                                <input
+                                                                                    type="checkbox"
+                                                                                    checked={checked}
+                                                                                    onChange={() => toggleNextWeekProjectItem(it.key)}
+                                                                                    className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                                                                />
+                                                                                <div className="min-w-0 flex-1 space-y-0.5">
+                                                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                                                        <span className="font-semibold text-slate-800">{it.displayTitle}</span>
+                                                                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                                                                            it.progress >= 100 ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
+                                                                                        }`}>
+                                                                                            {it.progress}%
+                                                                                        </span>
+                                                                                        {it.isMine && (
+                                                                                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-700">PIC Anda</span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                    <div className="text-[10px] text-slate-500 flex flex-wrap gap-2">
+                                                                                        {it.picName && <span>PIC: {it.picName}</span>}
+                                                                                        {it.estDate && <span>Target: {dayjs(it.estDate).locale('id').format('DD MMM YYYY')}</span>}
+                                                                                    </div>
+                                                                                </div>
+                                                                            </label>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
                             <div>
                                 <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Nama Kegiatan *</label>
                                 <input
@@ -1388,19 +1729,19 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                     required
                                     value={nextWeekForm.activityName}
                                     onChange={(e) => setNextWeekForm({ ...nextWeekForm, activityName: e.target.value })}
-                                    placeholder="Mis. Koordinasi Vendor Maintenance AC"
+                                    placeholder={nextWeekForm.category === 'Proyek' ? 'Nama Proyek Tahunan...' : 'Mis. Koordinasi Vendor Maintenance AC'}
                                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:ring-2 focus:ring-indigo-500"
                                 />
                             </div>
                             <div>
                                 <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Kegiatan yang Akan Dilakukan *</label>
                                 <textarea
-                                    rows={2}
+                                    rows={nextWeekForm.category === 'Proyek' ? 4 : 2}
                                     required
                                     value={nextWeekForm.target}
                                     onChange={(e) => setNextWeekForm({ ...nextWeekForm, target: e.target.value })}
-                                    placeholder="Uraikan kegiatan yang akan dilakukan pekan depan..."
-                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                                    placeholder={nextWeekForm.category === 'Proyek' ? 'Otomatis terisi dari langkah/sub-langkah yang dipilih, atau ketik manual...' : 'Uraikan kegiatan yang akan dilakukan pekan depan...'}
+                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
                                 />
                             </div>
                             <div>
@@ -1783,172 +2124,165 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                     <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden my-auto">
                         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
                             <h3 className="text-base font-extrabold text-slate-800">
-                                {editingRoutine ? 'Edit Kegiatan Rutin' : 'Tambah Kegiatan Rutin'}
+                                {editingRoutine ? 'Update Progres Kegiatan Rutin' : 'Isi Kegiatan Rutin dari Template'}
                             </h3>
-                            <button type="button" onClick={() => setShowRoutineModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700">
+                            <button type="button" onClick={() => setShowRoutineModal(false)} className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer">
                                 <X size={18} />
                             </button>
                         </div>
 
                         <form onSubmit={handleSaveRoutine} className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
-                            {!editingRoutine && approvedTemplates.length > 0 && (
-                                <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl">
-                                    <label className="block text-[11px] font-bold text-indigo-900 uppercase mb-1">
-                                        Pilih Template Rutin Saya
-                                    </label>
-                                    <select
-                                        value={routineForm.templateId}
-                                        onChange={(e) => handleSelectTemplateInForm(e.target.value)}
-                                        className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-lg text-xs font-bold outline-none"
-                                    >
-                                        <option value="">-- Input Manual / Pilih Template --</option>
-                                        {approvedTemplates.map((t) => (
-                                            <option key={t.id} value={t.id}>
-                                                {t.title} ({t.frequency})
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
+                            {!editingRoutine && (
+                                approvedTemplates.length === 0 ? (
+                                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
+                                        <div className="flex items-start gap-2 text-amber-900 text-xs">
+                                            <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-600" />
+                                            <div>
+                                                <p className="font-bold">Belum ada Template Rutin Saya yang aktif (ACC).</p>
+                                                <p className="text-[11px] text-amber-800 mt-0.5">
+                                                    Kegiatan rutin hanya dapat diisi dari Template Kegiatan Rutin yang telah disetujui Kepala Bidang Sarana (tidak tersedia input manual).
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setShowRoutineModal(false);
+                                                setShowTemplateModal(true);
+                                            }}
+                                            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                        >
+                                            <Sparkles size={13} /> Ajukan / Kelola Template Rutin
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl">
+                                        <label className="block text-[11px] font-bold text-indigo-900 uppercase mb-1">
+                                            Pilih Template Rutin Saya *
+                                        </label>
+                                        <select
+                                            required
+                                            value={routineForm.templateId}
+                                            onChange={(e) => handleSelectTemplateInForm(e.target.value)}
+                                            className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-lg text-xs font-bold outline-none"
+                                        >
+                                            <option value="">-- Pilih Template Rutin Saya --</option>
+                                            {approvedTemplates.map((t) => (
+                                                <option key={t.id} value={t.id}>
+                                                    {t.title} ({t.frequency})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                )
                             )}
 
-                            <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Nama Kegiatan *</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={routineForm.title}
-                                    onChange={(e) => setRoutineForm({ ...routineForm, title: e.target.value })}
-                                    placeholder="Mis. Proses Pesanan Wali Murid / Service AC Unit"
-                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500"
-                                />
-                            </div>
+                            {(editingRoutine || routineForm.templateId) && (
+                                <>
+                                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="text-[10px] font-black uppercase text-slate-400">Detail Template Kegiatan</span>
+                                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                                {FREQUENCIES.find((f) => f.value === routineForm.frequency)?.label || routineForm.frequency}
+                                            </span>
+                                        </div>
+                                        <p className="text-xs sm:text-sm font-bold text-slate-800">{routineForm.title || '-'}</p>
+                                        <p className="text-xs text-slate-600">
+                                            <span className="font-bold">Target:</span> {routineForm.targetDescription || '-'}
+                                        </p>
+                                        <p className="text-[11px] text-slate-500">
+                                            <span className="font-bold">Ukuran:</span> {activeMetricMeta.label}
+                                            {routineForm.metricTarget ? ` (Target: ${routineForm.metricTarget})` : ''}
+                                        </p>
+                                    </div>
 
-                            <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Kegiatan Rutin *</label>
-                                <input
-                                    type="text"
-                                    required
-                                    value={routineForm.targetDescription}
-                                    onChange={(e) => setRoutineForm({ ...routineForm, targetDescription: e.target.value })}
-                                    placeholder="Mis. Status pesanan warid siap diambil"
-                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-emerald-500"
-                                />
-                            </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Status</label>
+                                            <select
+                                                value={routineForm.status}
+                                                onChange={(e) => setRoutineForm({ ...routineForm, status: e.target.value })}
+                                                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                            >
+                                                <option value="ON_PROGRESS">On Progress</option>
+                                                <option value="SELESAI">Selesai</option>
+                                                <option value="BELUM">Belum</option>
+                                            </select>
+                                        </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Frekuensi</label>
-                                    <select
-                                        value={routineForm.frequency}
-                                        onChange={(e) => setRoutineForm({ ...routineForm, frequency: e.target.value })}
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
-                                    >
-                                        {FREQUENCIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Status</label>
-                                    <select
-                                        value={routineForm.status}
-                                        onChange={(e) => setRoutineForm({ ...routineForm, status: e.target.value })}
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
-                                    >
-                                        <option value="ON_PROGRESS">On Progress</option>
-                                        <option value="SELESAI">Selesai</option>
-                                        <option value="BELUM">Belum</option>
-                                    </select>
-                                </div>
-                            </div>
+                                        {(routineForm.frequency === 'HARIAN' || routineForm.frequency === 'SESUAI_KEBUTUHAN') && (
+                                            <div>
+                                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Tanggal Catatan</label>
+                                                <input
+                                                    type="date"
+                                                    value={routineForm.entryDate}
+                                                    onChange={(e) => setRoutineForm({ ...routineForm, entryDate: e.target.value })}
+                                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
+                                                />
+                                            </div>
+                                        )}
+                                    </div>
 
-                            {(routineForm.frequency === 'HARIAN' || routineForm.frequency === 'SESUAI_KEBUTUHAN') && (
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Tanggal Catatan Harian (Akumulatif ke Jumat)</label>
-                                    <input
-                                        type="date"
-                                        value={routineForm.entryDate}
-                                        onChange={(e) => setRoutineForm({ ...routineForm, entryDate: e.target.value })}
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
-                                    />
-                                </div>
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-600 uppercase mb-1">
+                                            Realisasi / Nilai {routineForm.metricTarget ? `(Target: ${routineForm.metricTarget})` : ''}
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={routineForm.metricValue}
+                                            onChange={(e) => setRoutineForm({ ...routineForm, metricValue: e.target.value })}
+                                            placeholder={activeMetricMeta.placeholderVal}
+                                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Keterangan / Catatan Kegiatan (Opsional)</label>
+                                        <textarea
+                                            rows={2}
+                                            value={routineForm.notes}
+                                            onChange={(e) => setRoutineForm({ ...routineForm, notes: e.target.value })}
+                                            placeholder="Tambahkan keterangan atau catatan detail kegiatan..."
+                                            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Bukti Foto (Opsional)</label>
+                                        <label className="border-2 border-dashed border-slate-300 rounded-xl p-3 flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50 text-xs font-bold text-slate-600">
+                                            <Camera size={16} />
+                                            <span>{routineForm.photo ? routineForm.photo.name : 'Pilih / Ambil Foto Bukti'}</span>
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                className="hidden"
+                                                onChange={(e) => {
+                                                    const f = e.target.files?.[0];
+                                                    if (f) setRoutineForm({ ...routineForm, photo: f, photoPreview: URL.createObjectURL(f) });
+                                                }}
+                                            />
+                                        </label>
+                                        {routineForm.photoPreview && (
+                                            <img src={routineForm.photoPreview} alt="Preview" className="mt-2 h-24 rounded-xl object-cover border border-slate-200" />
+                                        )}
+                                    </div>
+                                </>
                             )}
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Ukuran Laporan</label>
-                                <select
-                                    value={routineForm.metricType}
-                                    onChange={(e) => setRoutineForm({ ...routineForm, metricType: e.target.value })}
-                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none"
-                                >
-                                    {METRIC_TYPES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-                                </select>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-3">
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Realisasi / Nilai</label>
-                                    <input
-                                        type="text"
-                                        value={routineForm.metricValue}
-                                        onChange={(e) => setRoutineForm({ ...routineForm, metricValue: e.target.value })}
-                                        placeholder={activeMetricMeta.placeholderVal}
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Target Ukuran</label>
-                                    <input
-                                        type="text"
-                                        value={routineForm.metricTarget}
-                                        onChange={(e) => setRoutineForm({ ...routineForm, metricTarget: e.target.value })}
-                                        placeholder={activeMetricMeta.placeholderTarget}
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Keterangan / Catatan Kegiatan (Opsional)</label>
-                                <textarea
-                                    rows={2}
-                                    value={routineForm.notes}
-                                    onChange={(e) => setRoutineForm({ ...routineForm, notes: e.target.value })}
-                                    placeholder="Tambahkan keterangan atau catatan detail kegiatan..."
-                                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500"
-                                />
-                            </div>
-
-                            <div>
-                                <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Bukti Foto (Opsional)</label>
-                                <label className="border-2 border-dashed border-slate-300 rounded-xl p-3 flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-50 text-xs font-bold text-slate-600">
-                                    <Camera size={16} />
-                                    <span>{routineForm.photo ? routineForm.photo.name : 'Pilih / Ambil Foto Bukti'}</span>
-                                    <input
-                                        type="file"
-                                        accept="image/*"
-                                        className="hidden"
-                                        onChange={(e) => {
-                                            const f = e.target.files?.[0];
-                                            if (f) setRoutineForm({ ...routineForm, photo: f, photoPreview: URL.createObjectURL(f) });
-                                        }}
-                                    />
-                                </label>
-                                {routineForm.photoPreview && (
-                                    <img src={routineForm.photoPreview} alt="Preview" className="mt-2 h-24 rounded-xl object-cover border border-slate-200" />
-                                )}
-                            </div>
 
                             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                                 <button type="button" onClick={() => setShowRoutineModal(false)} className="px-4 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer">
                                     Batal
                                 </button>
-                                <button
-                                    type="submit"
-                                    disabled={savingRoutine}
-                                    className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                                >
-                                    {savingRoutine ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                                    <span>Simpan</span>
-                                </button>
+                                {(editingRoutine || routineForm.templateId) && (
+                                    <button
+                                        type="submit"
+                                        disabled={savingRoutine}
+                                        className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                    >
+                                        {savingRoutine ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                                        <span>Simpan</span>
+                                    </button>
+                                )}
                             </div>
                         </form>
                     </div>

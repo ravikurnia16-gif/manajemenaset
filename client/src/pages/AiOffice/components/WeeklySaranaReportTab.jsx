@@ -82,6 +82,16 @@ function buildAnnualProjectExportRows(rows) {
     });
 }
 
+function buildNonProjectExportRows(rows) {
+    return (rows || []).map((r, i) => [
+        `${i + 1}.`,
+        r.jobName || '-',
+        r.description || '-',
+        r.by || '-',
+        r.status || 'On Progress'
+    ]);
+}
+
 function getDefaultWeek() {
     const mon = dayjs().startOf('isoWeek');
     const fri = mon.add(4, 'day');
@@ -513,27 +523,17 @@ export default function WeeklySaranaReportTab({ showToast }) {
         // a) PEKERJAAN RUTIN
         addSectionTable(
             'a) PEKERJAAN RUTIN',
-            ['No', 'Pekerjaan', 'Uraian', 'Status'],
-            (report.routineActivitiesJson || []).map((r, i) => [
-                `${i + 1}.`,
-                r.jobName || '-',
-                r.description || '-',
-                r.status || 'On Progress'
-            ]),
-            { leftOffset: marginLeft + 6, colStyles: { 0: { cellWidth: 10, halign: 'center' }, 3: { cellWidth: 24 } } }
+            ['No', 'Pekerjaan', 'Uraian', 'Pelapor', 'Status'],
+            buildNonProjectExportRows(report.routineActivitiesJson),
+            { leftOffset: marginLeft + 6, colStyles: { 0: { cellWidth: 10, halign: 'center' }, 3: { cellWidth: 28 }, 4: { cellWidth: 22 } } }
         );
 
         // b) INSIDENTIL
         addSectionTable(
             'b) INSIDENTIL',
-            ['No', 'Kategori Insidentil', 'Uraian', 'Status'],
-            (report.incidentalActivitiesJson || []).map((r, i) => [
-                `${i + 1}.`,
-                r.jobName || '-',
-                r.description || '-',
-                r.status || 'On Progress'
-            ]),
-            { leftOffset: marginLeft + 6, colStyles: { 0: { cellWidth: 10, halign: 'center' }, 3: { cellWidth: 24 } } }
+            ['No', 'Kategori Insidentil', 'Uraian', 'Pelapor', 'Status'],
+            buildNonProjectExportRows(report.incidentalActivitiesJson),
+            { leftOffset: marginLeft + 6, colStyles: { 0: { cellWidth: 10, halign: 'center' }, 3: { cellWidth: 28 }, 4: { cellWidth: 24 } } }
         );
 
         // C. KENDALA DAN DUKUNGAN YANG DIBUTUHKAN
@@ -719,12 +719,8 @@ export default function WeeklySaranaReportTab({ showToast }) {
 
             const projRows = buildAnnualProjectExportRows(report.annualProjectsJson);
 
-            const routineRows = (report.routineActivitiesJson || []).map((r, i) => [
-                `${i + 1}.`, r.jobName || '-', r.description || '-', r.status || 'On Progress'
-            ]);
-            const incRows = (report.incidentalActivitiesJson || []).map((r, i) => [
-                `${i + 1}.`, r.jobName || '-', r.description || '-', r.status || 'On Progress'
-            ]);
+            const routineRows = buildNonProjectExportRows(report.routineActivitiesJson);
+            const incRows = buildNonProjectExportRows(report.incidentalActivitiesJson);
             const obsRows = (report.obstaclesJson || []).map((r, i) => [
                 `${i + 1}.`, r.obstacle || '-', r.impact || '-', r.actionTaken || '-', r.supportNeeded || '-'
             ]);
@@ -819,9 +815,9 @@ export default function WeeklySaranaReportTab({ showToast }) {
                     <div class="sec-title">B. NON PROYEK</div>
                     <div class="sub-wrap">
                         <div class="sec-title">a) PEKERJAAN RUTIN</div>
-                        ${renderTable(['No', 'Pekerjaan', 'Uraian', 'Status'], routineRows)}
+                        ${renderTable(['No', 'Pekerjaan', 'Uraian', 'Pelapor', 'Status'], routineRows)}
                         <div class="sec-title">b) INSIDENTIL</div>
-                        ${renderTable(['No', 'Kategori Insidentil', 'Uraian', 'Status'], incRows)}
+                        ${renderTable(['No', 'Kategori Insidentil', 'Uraian', 'Pelapor', 'Status'], incRows)}
                     </div>
 
                     <div class="sec-title">C. KENDALA DAN DUKUNGAN YANG DIBUTUHKAN</div>
@@ -1085,7 +1081,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                             </h4>
                             <button
                                 type="button"
-                                onClick={() => addRow('routineActivitiesJson', { jobName: '', description: '', status: 'On Progress' })}
+                                onClick={() => addRow('routineActivitiesJson', { jobName: '', description: '', by: '', status: 'On Progress' })}
                                 className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                             >
                                 <Plus size={12} /> Tambah Baris
@@ -1098,6 +1094,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                         <th className="p-2.5 w-10">No</th>
                                         <th className="p-2.5">Pekerjaan</th>
                                         <th className="p-2.5">Uraian</th>
+                                        <th className="p-2.5 w-40">Pelapor</th>
                                         <th className="p-2.5 w-36">Status</th>
                                         <th className="p-2.5 w-10"></th>
                                     </tr>
@@ -1108,6 +1105,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                             <td className="p-2 text-center font-bold text-slate-400">{idx + 1}</td>
                                             <td className="p-2"><input value={row.jobName || ''} onChange={(e) => updateRow('routineActivitiesJson', idx, 'jobName', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
                                             <td className="p-2"><textarea rows={2} value={row.description || ''} onChange={(e) => updateRow('routineActivitiesJson', idx, 'description', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
+                                            <td className="p-2"><input value={row.by || ''} onChange={(e) => updateRow('routineActivitiesJson', idx, 'by', e.target.value)} placeholder="Nama pelapor..." className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-medium" /></td>
                                             <td className="p-2">
                                                 <select value={row.status || 'On Progress'} onChange={(e) => updateRow('routineActivitiesJson', idx, 'status', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold">
                                                     <option value="On Progress">On Progress</option>
@@ -1133,7 +1131,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                             </h4>
                             <button
                                 type="button"
-                                onClick={() => addRow('incidentalActivitiesJson', { jobName: '', description: '', status: 'On Progress' })}
+                                onClick={() => addRow('incidentalActivitiesJson', { jobName: '', description: '', by: '', status: 'On Progress' })}
                                 className="px-2.5 py-1 bg-amber-600 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                             >
                                 <Plus size={12} /> Tambah Baris
@@ -1146,6 +1144,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                         <th className="p-2.5 w-10">No</th>
                                         <th className="p-2.5 min-w-[190px]">Kategori Insidentil</th>
                                         <th className="p-2.5">Uraian</th>
+                                        <th className="p-2.5 w-40">Pelapor</th>
                                         <th className="p-2.5 w-40">Status</th>
                                         <th className="p-2.5 w-10"></th>
                                     </tr>
@@ -1184,6 +1183,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                                     </div>
                                                 </td>
                                                 <td className="p-2 align-top"><textarea rows={2} value={row.description || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'description', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
+                                                <td className="p-2 align-top"><input value={row.by || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'by', e.target.value)} placeholder="Nama pelapor..." className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-medium" /></td>
                                                 <td className="p-2 align-top"><input value={row.status || ''} onChange={(e) => updateRow('incidentalActivitiesJson', idx, 'status', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold" /></td>
                                                 <td className="p-2 text-center align-top">
                                                     <button type="button" onClick={() => removeRow('incidentalActivitiesJson', idx)} className="text-rose-500 hover:bg-rose-50 p-1 rounded cursor-pointer"><Trash2 size={14} /></button>

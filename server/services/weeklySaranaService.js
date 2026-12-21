@@ -1994,26 +1994,33 @@ async function deleteNextWeekPlan(id, user) {
 
 async function createRoutineActivity(data, user) {
     const range = getWeekRangeWIB();
-    if (!data.title || !String(data.title).trim()) {
-        throw Object.assign(new Error('Nama kegiatan rutin wajib diisi.'), { statusCode: 400 });
+    const templateId = data.templateId ? parseInt(data.templateId, 10) : null;
+    if (!templateId || Number.isNaN(templateId)) {
+        throw Object.assign(
+            new Error('Kegiatan rutin wajib diambil dari Template Kegiatan Rutin yang sudah di-ACC.'),
+            { statusCode: 400 }
+        );
     }
-    let templateId = data.templateId ? parseInt(data.templateId, 10) : null;
-    let templateRecord = null;
-    if (templateId) {
-        templateRecord = await prisma.saranaRoutineTemplate.findUnique({ where: { id: templateId } });
-        if (!templateRecord || templateRecord.approvalStatus !== 'APPROVED') {
-            throw Object.assign(new Error('Template belum disetujui (ACC) oleh Kepala Bidang Sarana.'), { statusCode: 400 });
-        }
-        if (templateRecord.createdById && Number(templateRecord.createdById) !== Number(user?.id)) {
-            throw Object.assign(new Error('Anda hanya dapat mengisi kegiatan rutin menggunakan template milik Anda sendiri.'), { statusCode: 403 });
-        }
+
+    const templateRecord = await prisma.saranaRoutineTemplate.findUnique({ where: { id: templateId } });
+    if (!templateRecord) {
+        throw Object.assign(new Error('Template kegiatan rutin tidak ditemukan.'), { statusCode: 404 });
     }
-    const frequency = data.frequency || templateRecord?.frequency || 'MINGGUAN';
-    const metricType = data.metricType || templateRecord?.metricType || 'JUMLAH';
+    if (templateRecord.approvalStatus !== 'APPROVED') {
+        throw Object.assign(new Error('Template belum disetujui (ACC) oleh Kepala Bidang Sarana.'), { statusCode: 400 });
+    }
+    if (templateRecord.createdById && Number(templateRecord.createdById) !== Number(user?.id)) {
+        throw Object.assign(new Error('Anda hanya dapat mengisi kegiatan rutin menggunakan template milik Anda sendiri.'), { statusCode: 403 });
+    }
+
+    const frequency = templateRecord.frequency || 'MINGGUAN';
+    const metricType = templateRecord.metricType || 'JUMLAH';
     const metricValue = data.metricValue ? String(data.metricValue).trim() : '';
-    let metricTarget = data.metricTarget ? String(data.metricTarget).trim() : (templateRecord?.metricTarget || '');
+    let metricTarget = templateRecord.metricTarget ? String(templateRecord.metricTarget).trim() : '';
     if (!metricTarget && frequency === 'SESUAI_KEBUTUHAN') metricTarget = 'Sesuai Permintaan';
     else if (!metricTarget && metricType === 'PERSENTASE') metricTarget = '100%';
+    else if (!metricTarget && metricType === 'SUDAH_BELUM') metricTarget = 'Sudah';
+
     const defaultStatus = frequency === 'SESUAI_KEBUTUHAN' ? 'SELESAI' : 'ON_PROGRESS';
     const resolvedStatus = resolveRoutineStatus(metricType, metricValue, metricTarget, data.status || defaultStatus, frequency);
     const entryDate = data.entryDate || range.nowWib.format('YYYY-MM-DD');
@@ -2032,8 +2039,8 @@ async function createRoutineActivity(data, user) {
     const created = await prisma.saranaRoutineActivity.create({
         data: {
             templateId,
-            title: String(data.title).trim(),
-            targetDescription: String(data.targetDescription || '-').trim(),
+            title: String(templateRecord.title).trim(),
+            targetDescription: String(templateRecord.targetDescription || '-').trim(),
             frequency,
             metricType,
             metricValue,
@@ -2071,11 +2078,13 @@ async function updateRoutineActivity(id, data, user) {
         throw Object.assign(new Error('Anda hanya dapat mengubah kegiatan yang Anda input sendiri.'), { statusCode: 403 });
     }
 
-    const nextMetricType = data.metricType !== undefined ? data.metricType : existing.metricType;
+    const kabid = isKabidSarana(user);
+    const allowDefinitionEdit = !existing.templateId && kabid;
+    const nextMetricType = allowDefinitionEdit && data.metricType !== undefined ? data.metricType : existing.metricType;
     const nextMetricValue = data.metricValue !== undefined ? String(data.metricValue || '').trim() : existing.metricValue;
-    let nextMetricTarget = data.metricTarget !== undefined ? String(data.metricTarget || '').trim() : existing.metricTarget;
+    let nextMetricTarget = allowDefinitionEdit && data.metricTarget !== undefined ? String(data.metricTarget || '').trim() : existing.metricTarget;
     if (!nextMetricTarget && nextMetricType === 'PERSENTASE') nextMetricTarget = '100%';
-    const nextFrequency = data.frequency !== undefined ? data.frequency : existing.frequency;
+    const nextFrequency = allowDefinitionEdit && data.frequency !== undefined ? data.frequency : existing.frequency;
     const nextStatus = resolveRoutineStatus(
         nextMetricType,
         nextMetricValue,
@@ -2101,9 +2110,9 @@ async function updateRoutineActivity(id, data, user) {
     const updated = await prisma.saranaRoutineActivity.update({
         where: { id: itemId },
         data: {
-            ...(data.title !== undefined ? { title: String(data.title).trim() } : {}),
-            ...(data.targetDescription !== undefined ? { targetDescription: String(data.targetDescription).trim() } : {}),
-            ...(data.frequency !== undefined ? { frequency: data.frequency } : {}),
+            ...(allowDefinitionEdit && data.title !== undefined ? { title: String(data.title).trim() } : {}),
+            ...(allowDefinitionEdit && data.targetDescription !== undefined ? { targetDescription: String(data.targetDescription).trim() } : {}),
+            ...(allowDefinitionEdit && data.frequency !== undefined ? { frequency: data.frequency } : {}),
             metricType: nextMetricType,
             metricValue: nextMetricValue,
             metricTarget: nextMetricTarget,
@@ -2613,7 +2622,9 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
 
     for (const r of routines) {
         if (r.frequency === 'HARIAN' || r.frequency === 'SESUAI_KEBUTUHAN') {
-            const gKey = r.templateId ? `tpl:${r.templateId}` : `title:${String(r.title || '').toLowerCase().trim()}`;
+            const gKey = r.templateId
+                ? `tpl:${r.templateId}`
+                : `${r.createdById || 'anon'}:title:${String(r.title || '').toLowerCase().trim()}`;
             if (!dailyGroups.has(gKey)) dailyGroups.set(gKey, []);
             dailyGroups.get(gKey).push(r);
         } else {
@@ -2674,6 +2685,7 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
         routineActivitiesJson.push({
             jobName: 'Menyediakan pesanan seragam (Warid)',
             description: `${waridCount} Warid selesai terlayani`,
+            by: 'Sistem',
             status: 'Selesai'
         });
     }
@@ -2681,6 +2693,7 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
         routineActivitiesJson.push({
             jobName: 'Menyediakan Pesanan Unit',
             description: `${unitOrderCount} Unit terlayani pesanannya`,
+            by: 'Sistem',
             status: 'Selesai'
         });
     }
@@ -2815,27 +2828,70 @@ async function getWeeklyReportByPeriod(periodStart, periodEnd) {
     const report = await prisma.saranaWeeklyReport.findUnique({
         where: { periodStart_periodEnd: { periodStart, periodEnd } }
     });
-    if (!report || !Array.isArray(report.annualProjectsJson) || report.annualProjectsJson.length === 0) {
-        return report;
-    }
-    const missingProjectIds = report.annualProjectsJson
+    if (!report) return report;
+
+    const annualRows = Array.isArray(report.annualProjectsJson) ? report.annualProjectsJson : [];
+    const routineRows = Array.isArray(report.routineActivitiesJson) ? report.routineActivitiesJson : [];
+    const incidentalRows = Array.isArray(report.incidentalActivitiesJson) ? report.incidentalActivitiesJson : [];
+
+    const missingProjectIds = annualRows
         .filter((r) => (r.overallProgress === undefined || r.overallProgress === null) && r.projectId)
         .map((r) => parseInt(r.projectId, 10))
         .filter((id) => Number.isFinite(id) && id > 0);
+    const missingRoutineIds = routineRows
+        .filter((r) => (!r.by || r.by === '-') && r.routineId)
+        .map((r) => parseInt(r.routineId, 10))
+        .filter((id) => Number.isFinite(id) && id > 0);
+    const missingIncidentalIds = incidentalRows
+        .filter((r) => (!r.by || r.by === '-') && r.incidentalId)
+        .map((r) => parseInt(r.incidentalId, 10))
+        .filter((id) => Number.isFinite(id) && id > 0);
 
-    if (missingProjectIds.length === 0) return report;
+    if (missingProjectIds.length === 0 && missingRoutineIds.length === 0 && missingIncidentalIds.length === 0) {
+        return report;
+    }
 
-    const liveProjects = await prisma.saranaAnnualProject.findMany({
-        where: { id: { in: [...new Set(missingProjectIds)] } },
-        include: { steps: { select: { progressPercent: true, weightPercent: true } } }
-    });
+    const [liveProjects, liveRoutines, liveIncidentals] = await Promise.all([
+        missingProjectIds.length > 0
+            ? prisma.saranaAnnualProject.findMany({
+                where: { id: { in: [...new Set(missingProjectIds)] } },
+                include: { steps: { select: { progressPercent: true, weightPercent: true } } }
+            })
+            : Promise.resolve([]),
+        missingRoutineIds.length > 0
+            ? prisma.saranaRoutineActivity.findMany({
+                where: { id: { in: [...new Set(missingRoutineIds)] } },
+                select: { id: true, createdByName: true }
+            })
+            : Promise.resolve([]),
+        missingIncidentalIds.length > 0
+            ? prisma.saranaIncidentalActivity.findMany({
+                where: { id: { in: [...new Set(missingIncidentalIds)] } },
+                select: { id: true, createdByName: true }
+            })
+            : Promise.resolve([])
+    ]);
+
     const pctMap = new Map(liveProjects.map((p) => [p.id, computeProjectProgress(p.steps)]));
+    const routineByMap = new Map(liveRoutines.map((r) => [r.id, r.createdByName || '-']));
+    const incByMap = new Map(liveIncidentals.map((i) => [i.id, i.createdByName || '-']));
+
     return {
         ...report,
-        annualProjectsJson: report.annualProjectsJson.map((r) => {
+        annualProjectsJson: annualRows.map((r) => {
             if (r.overallProgress !== undefined && r.overallProgress !== null) return r;
             const livePct = r.projectId ? pctMap.get(parseInt(r.projectId, 10)) : undefined;
             return livePct !== undefined ? { ...r, overallProgress: livePct } : r;
+        }),
+        routineActivitiesJson: routineRows.map((r) => {
+            if (r.by && r.by !== '-') return r;
+            const byName = r.routineId ? routineByMap.get(parseInt(r.routineId, 10)) : undefined;
+            return byName ? { ...r, by: byName } : r;
+        }),
+        incidentalActivitiesJson: incidentalRows.map((r) => {
+            if (r.by && r.by !== '-') return r;
+            const byName = r.incidentalId ? incByMap.get(parseInt(r.incidentalId, 10)) : undefined;
+            return byName ? { ...r, by: byName } : r;
         })
     };
 }
