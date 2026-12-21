@@ -15,6 +15,73 @@ import { getMediaUrl } from '../../../lib/media';
 dayjs.extend(isoWeek);
 dayjs.locale('id');
 
+function resolveOverallProgress(row) {
+    if (row?.overallProgress !== undefined && row?.overallProgress !== null && row?.overallProgress !== '') {
+        const parsed = Number(row.overallProgress);
+        if (Number.isFinite(parsed)) {
+            return Math.min(100, Math.max(0, Math.round(parsed)));
+        }
+    }
+    const match = String(row?.thisWeekProgress || '').match(/(\d+)\s*%/);
+    if (match) return Math.min(100, Math.max(0, parseInt(match[1], 10)));
+    if (String(row?.status || '').toLowerCase() === 'selesai') return 100;
+    return null;
+}
+
+function formatWeeklyStepsText(row) {
+    const rawActivity = String(row?.thisWeekActivity || '').trim();
+    const rawProgress = String(row?.thisWeekProgress || '').trim();
+
+    if (rawActivity && rawActivity !== '-') {
+        return rawActivity.replace(/(\(\d+%\));\s+/g, '$1\n');
+    }
+    if (rawProgress && rawProgress !== '-') {
+        return rawProgress.replace(/(\(\d+%\));\s+/g, '$1\n');
+    }
+    return '';
+}
+
+function normalizeAnnualProjectRows(rows) {
+    if (!Array.isArray(rows)) return [];
+    return rows.map((row) => {
+        const overallPct = resolveOverallProgress(row);
+        const formattedSteps = formatWeeklyStepsText(row);
+        const rawProgress = String(row?.thisWeekProgress || '').trim();
+        const isLegacyHeaderProgress =
+            Boolean(rawProgress) &&
+            !rawProgress.includes(':') &&
+            overallPct !== null &&
+            rawProgress.includes(`(${overallPct}%)`);
+
+        const cleanedActivity = formattedSteps || (!isLegacyHeaderProgress ? rawProgress : '');
+        return {
+            ...row,
+            ...(overallPct !== null ? { overallProgress: overallPct } : {}),
+            thisWeekProgress: '',
+            thisWeekActivity: cleanedActivity
+        };
+    });
+}
+
+function buildAnnualProjectExportRows(rows) {
+    return (rows || []).map((r, i) => {
+        const baseName = r.projectName || '-';
+        const overallPct = resolveOverallProgress(r);
+        const nameWithOverall = overallPct !== null
+            ? `${baseName}\n(Progress Menyeluruh: ${overallPct}%)`
+            : baseName;
+        const formattedSteps = formatWeeklyStepsText(r);
+        return [
+            `${i + 1}.`,
+            nameWithOverall,
+            r.target || '-',
+            r.lastWeekProgress || '-',
+            formattedSteps || '-',
+            r.status || 'On Progress'
+        ];
+    });
+}
+
 function getDefaultWeek() {
     const mon = dayjs().startOf('isoWeek');
     const fri = mon.add(4, 'day');
@@ -108,7 +175,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                 setReport({
                     title: resPeriod.data.title || 'LAPORAN PEKANAN BIDANG SARANA',
                     status: resPeriod.data.status || 'DRAFT',
-                    annualProjectsJson: Array.isArray(resPeriod.data.annualProjectsJson) ? resPeriod.data.annualProjectsJson : [],
+                    annualProjectsJson: normalizeAnnualProjectRows(resPeriod.data.annualProjectsJson),
                     routineActivitiesJson: Array.isArray(resPeriod.data.routineActivitiesJson) ? resPeriod.data.routineActivitiesJson : [],
                     incidentalActivitiesJson: normalizeIncidentalRows(resPeriod.data.incidentalActivitiesJson),
                     obstaclesJson: Array.isArray(resPeriod.data.obstaclesJson) ? resPeriod.data.obstaclesJson : [],
@@ -122,7 +189,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                     setReport({
                         title: draftRes.data.title || 'LAPORAN PEKANAN BIDANG SARANA',
                         status: 'DRAFT',
-                        annualProjectsJson: draftRes.data.annualProjectsJson || [],
+                        annualProjectsJson: normalizeAnnualProjectRows(draftRes.data.annualProjectsJson),
                         routineActivitiesJson: draftRes.data.routineActivitiesJson || [],
                         incidentalActivitiesJson: normalizeIncidentalRows(draftRes.data.incidentalActivitiesJson),
                         obstaclesJson: draftRes.data.obstaclesJson || [],
@@ -155,7 +222,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
             const d = res.data || {};
             setReport((prev) => ({
                 ...prev,
-                annualProjectsJson: d.annualProjectsJson || [],
+                annualProjectsJson: normalizeAnnualProjectRows(d.annualProjectsJson),
                 routineActivitiesJson: d.routineActivitiesJson || [],
                 incidentalActivitiesJson: normalizeIncidentalRows(d.incidentalActivitiesJson),
                 obstaclesJson: (d.obstaclesJson && d.obstaclesJson.length > 0) ? d.obstaclesJson : prev.obstaclesJson,
@@ -431,20 +498,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                 'Progress Pekan Ini (dalam bentuk Persentase dan uraian)',
                 'Status'
             ],
-            (report.annualProjectsJson || []).map((r, i) => {
-                const thisWeekCombined = [
-                    r.thisWeekProgress && r.thisWeekProgress !== '-' ? r.thisWeekProgress : '',
-                    r.thisWeekActivity && r.thisWeekActivity !== '-' ? r.thisWeekActivity : ''
-                ].filter(Boolean).join('\n') || '-';
-                return [
-                    `${i + 1}.`,
-                    r.projectName || '-',
-                    r.target || '-',
-                    r.lastWeekProgress || '-',
-                    thisWeekCombined,
-                    r.status || 'On Progress'
-                ];
-            }),
+            buildAnnualProjectExportRows(report.annualProjectsJson),
             { colStyles: { 0: { cellWidth: 10, halign: 'center' }, 5: { cellWidth: 22 } } }
         );
 
@@ -663,20 +717,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                 `;
             };
 
-            const projRows = (report.annualProjectsJson || []).map((r, i) => {
-                const thisWeekCombined = [
-                    r.thisWeekProgress && r.thisWeekProgress !== '-' ? r.thisWeekProgress : '',
-                    r.thisWeekActivity && r.thisWeekActivity !== '-' ? r.thisWeekActivity : ''
-                ].filter(Boolean).join('\n') || '-';
-                return [
-                    `${i + 1}.`,
-                    r.projectName || '-',
-                    r.target || '-',
-                    r.lastWeekProgress || '-',
-                    thisWeekCombined,
-                    r.status || 'On Progress'
-                ];
-            });
+            const projRows = buildAnnualProjectExportRows(report.annualProjectsJson);
 
             const routineRows = (report.routineActivitiesJson || []).map((r, i) => [
                 `${i + 1}.`, r.jobName || '-', r.description || '-', r.status || 'On Progress'
@@ -961,7 +1002,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                             </h4>
                             <button
                                 type="button"
-                                onClick={() => addRow('annualProjectsJson', { projectName: '', target: '', lastWeekProgress: '-', thisWeekProgress: '', thisWeekActivity: '', status: 'On Progress' })}
+                                onClick={() => addRow('annualProjectsJson', { projectName: '', overallProgress: 0, target: '', lastWeekProgress: '-', thisWeekProgress: '', thisWeekActivity: '', status: 'On Progress' })}
                                 className="px-2.5 py-1 bg-blue-600 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                             >
                                 <Plus size={12} /> Tambah Baris
@@ -975,8 +1016,7 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                         <th className="p-2.5">Nama Proyek</th>
                                         <th className="p-2.5">Target</th>
                                         <th className="p-2.5">Progress Pekan Lalu</th>
-                                        <th className="p-2.5">Progress Pekan Ini</th>
-                                        <th className="p-2.5">Kegiatan Pekan Ini</th>
+                                        <th className="p-2.5 min-w-[320px]">Progress Pekan Ini (Langkah/Sublangkah : Catatan &amp; %)</th>
                                         <th className="p-2.5 w-32">Status</th>
                                         <th className="p-2.5 w-10"></th>
                                     </tr>
@@ -985,11 +1025,41 @@ export default function WeeklySaranaReportTab({ showToast }) {
                                     {(report.annualProjectsJson || []).map((row, idx) => (
                                         <tr key={idx}>
                                             <td className="p-2 text-center font-bold text-slate-400">{idx + 1}</td>
-                                            <td className="p-2"><input value={row.projectName || ''} onChange={(e) => updateRow('annualProjectsJson', idx, 'projectName', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
-                                            <td className="p-2"><textarea rows={2} value={row.target || ''} onChange={(e) => updateRow('annualProjectsJson', idx, 'target', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
-                                            <td className="p-2"><textarea rows={2} value={row.lastWeekProgress || ''} onChange={(e) => updateRow('annualProjectsJson', idx, 'lastWeekProgress', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
-                                            <td className="p-2"><textarea rows={2} value={row.thisWeekProgress || ''} onChange={(e) => updateRow('annualProjectsJson', idx, 'thisWeekProgress', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
-                                            <td className="p-2"><textarea rows={2} value={row.thisWeekActivity || ''} onChange={(e) => updateRow('annualProjectsJson', idx, 'thisWeekActivity', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
+                                            <td className="p-2 min-w-[200px]">
+                                                <input
+                                                    value={row.projectName || ''}
+                                                    onChange={(e) => updateRow('annualProjectsJson', idx, 'projectName', e.target.value)}
+                                                    className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-semibold"
+                                                />
+                                                <div className="mt-1.5 flex items-center gap-1.5">
+                                                    <span className="text-[10px] font-bold text-blue-700 whitespace-nowrap">Progress Menyeluruh:</span>
+                                                    <input
+                                                        type="number"
+                                                        min={0}
+                                                        max={100}
+                                                        value={row.overallProgress ?? resolveOverallProgress(row) ?? ''}
+                                                        onChange={(e) => {
+                                                            const raw = e.target.value;
+                                                            const next = raw === '' ? '' : Math.min(100, Math.max(0, parseInt(raw, 10) || 0));
+                                                            updateRow('annualProjectsJson', idx, 'overallProgress', next);
+                                                        }}
+                                                        placeholder="0"
+                                                        className="w-14 px-1.5 py-0.5 bg-blue-50/70 border border-blue-200 rounded text-[11px] font-black text-blue-800 text-center"
+                                                    />
+                                                    <span className="text-[10px] font-bold text-blue-700">%</span>
+                                                </div>
+                                            </td>
+                                            <td className="p-2"><textarea rows={3} value={row.target || ''} onChange={(e) => updateRow('annualProjectsJson', idx, 'target', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
+                                            <td className="p-2"><textarea rows={3} value={row.lastWeekProgress || ''} onChange={(e) => updateRow('annualProjectsJson', idx, 'lastWeekProgress', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg" /></td>
+                                            <td className="p-2">
+                                                <textarea
+                                                    rows={4}
+                                                    value={row.thisWeekActivity ?? ''}
+                                                    placeholder="Langkah/Sublangkah : Catatan (XX%)"
+                                                    onChange={(e) => updateRow('annualProjectsJson', idx, 'thisWeekActivity', e.target.value)}
+                                                    className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg leading-relaxed"
+                                                />
+                                            </td>
                                             <td className="p-2">
                                                 <select value={row.status || 'On Progress'} onChange={(e) => updateRow('annualProjectsJson', idx, 'status', e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-bold">
                                                     <option value="On Progress">On Progress</option>

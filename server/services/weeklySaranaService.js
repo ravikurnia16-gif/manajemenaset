@@ -2520,19 +2520,53 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
     const annualProjectsJson = projectsWithWeeklyProgress.map((proj) => {
         const acc = computeProjectProgress(proj.steps);
         const prev = prevByProjectId.get(proj.id) || prevByName.get(proj.name.toLowerCase().trim());
-        const lastWeekProgress = prev?.thisWeekProgress || '-';
+        const prevActivity = prev?.thisWeekActivity && prev.thisWeekActivity !== '-'
+            ? String(prev.thisWeekActivity).trim()
+            : '';
+        const prevProgress = prev?.thisWeekProgress && prev.thisWeekProgress !== '-'
+            ? String(prev.thisWeekProgress).trim()
+            : '';
+        const lastWeekProgress = prevActivity
+            ? prevActivity.replace(/(\(\d+%\));\s+/g, '$1\n')
+            : (prevProgress || '-');
 
-        // Gather logs/activities updated during this week
+        // Kumpulkan progress pekan ini per langkah / sub-langkah (dipisah Enter)
         const stepNotes = [];
         const stepPhotos = [];
         for (const st of proj.steps) {
             if (st.logs && st.logs.length > 0) {
-                const latestLog = st.logs[0];
-                if (latestLog.activityNote) {
-                    stepNotes.push(`${st.title}: ${latestLog.activityNote} (${latestLog.progressPercent}%)`);
-                } else {
-                    stepNotes.push(`${st.title} (${latestLog.progressPercent}%)`);
+                const seenTargets = new Set();
+                const orderedSubIds = (st.subSteps || []).map((sub) => sub.id);
+                const subTitleById = new Map((st.subSteps || []).map((sub) => [sub.id, sub.title]));
+
+                for (const subId of orderedSubIds) {
+                    const latestSubLog = st.logs.find((lg) => Number(lg.subStepId) === Number(subId));
+                    if (latestSubLog) {
+                        seenTargets.add(`sub:${subId}`);
+                        const label = `${st.title} / ${subTitleById.get(subId)}`;
+                        const note = latestSubLog.activityNote ? String(latestSubLog.activityNote).trim() : '';
+                        stepNotes.push(
+                            note
+                                ? `${label} : ${note} (${latestSubLog.progressPercent}%)`
+                                : `${label} (${latestSubLog.progressPercent}%)`
+                        );
+                    }
                 }
+
+                for (const lg of st.logs) {
+                    const targetKey = lg.subStepId ? `sub:${lg.subStepId}` : `step:${st.id}`;
+                    if (seenTargets.has(targetKey)) continue;
+                    seenTargets.add(targetKey);
+                    const subTitle = lg.subStepId ? subTitleById.get(lg.subStepId) : '';
+                    const label = subTitle ? `${st.title} / ${subTitle}` : st.title;
+                    const note = lg.activityNote ? String(lg.activityNote).trim() : '';
+                    stepNotes.push(
+                        note
+                            ? `${label} : ${note} (${lg.progressPercent}%)`
+                            : `${label} (${lg.progressPercent}%)`
+                    );
+                }
+
                 for (const lg of st.logs) {
                     const urls = (Array.isArray(lg.photoUrls) && lg.photoUrls.length > 0)
                         ? lg.photoUrls.filter(Boolean)
@@ -2554,16 +2588,15 @@ async function autoDraftWeeklyReport({ periodStart, periodEnd, useAi = false }) 
             }
         }
         const firstUnfinished = proj.steps.find((s) => (s.progressPercent || 0) < 100);
-        const thisWeekProgress = stepNotes.length > 0
-            ? `${stepNotes[0].split(':')[0]} (${acc}%)`
-            : `${acc}%`;
+        const thisWeekProgress = '';
         const thisWeekActivity = stepNotes.length > 0
-            ? stepNotes.join('; ')
+            ? stepNotes.join('\n')
             : (firstUnfinished?.lastActivityNote || firstUnfinished?.title || '-');
 
         return {
             projectId: proj.id,
             projectName: proj.name,
+            overallProgress: acc,
             target: proj.target,
             lastWeekProgress,
             thisWeekProgress,
@@ -2779,9 +2812,32 @@ async function listWeeklyReports() {
 }
 
 async function getWeeklyReportByPeriod(periodStart, periodEnd) {
-    return prisma.saranaWeeklyReport.findUnique({
+    const report = await prisma.saranaWeeklyReport.findUnique({
         where: { periodStart_periodEnd: { periodStart, periodEnd } }
     });
+    if (!report || !Array.isArray(report.annualProjectsJson) || report.annualProjectsJson.length === 0) {
+        return report;
+    }
+    const missingProjectIds = report.annualProjectsJson
+        .filter((r) => (r.overallProgress === undefined || r.overallProgress === null) && r.projectId)
+        .map((r) => parseInt(r.projectId, 10))
+        .filter((id) => Number.isFinite(id) && id > 0);
+
+    if (missingProjectIds.length === 0) return report;
+
+    const liveProjects = await prisma.saranaAnnualProject.findMany({
+        where: { id: { in: [...new Set(missingProjectIds)] } },
+        include: { steps: { select: { progressPercent: true, weightPercent: true } } }
+    });
+    const pctMap = new Map(liveProjects.map((p) => [p.id, computeProjectProgress(p.steps)]));
+    return {
+        ...report,
+        annualProjectsJson: report.annualProjectsJson.map((r) => {
+            if (r.overallProgress !== undefined && r.overallProgress !== null) return r;
+            const livePct = r.projectId ? pctMap.get(parseInt(r.projectId, 10)) : undefined;
+            return livePct !== undefined ? { ...r, overallProgress: livePct } : r;
+        })
+    };
 }
 
 async function saveWeeklyReport(data, user) {
