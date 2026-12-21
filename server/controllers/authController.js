@@ -3,6 +3,7 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const axios = require('axios');
 const { getUserCctvAccessMeta } = require('../utils/cctvAccessHelper');
+const { resolveSimakUnit, compactUnitKey } = require('../utils/simakUnitHelper');
 
 const prisma = new PrismaClient();
 
@@ -91,59 +92,11 @@ const syncExternalUser = async (niy, externalData, password) => {
         validEmail = user ? user.email : null;
     }
 
-    // Unit mapping (Attempt to find unit by name if provided)
-    let unitId = null;
-    let unitName = externalData.unit || externalData.unit_name;
-
-    // Normalize unit name if mapping exists (Based on Screenshots)
-    const unitMap = {
-        'Unit TKIT-1': 'TKIT 1 Dar el-Iman',
-        'Unit TKIT-2': 'TKIT 2 Dar el-Iman',
-        'Unit TKIT-3': 'TKIT 3 Dar el-Iman',
-        'Unit MIT': 'MIT SAQU Dar el-Iman',
-        'Unit SDIT-1': 'SDIT 1 Dar el-Iman',
-        'Unit SDIT-2': 'SDIT 2 Dar el-Iman',
-        'Unit SDIT-3': 'SDIT 3 Dar el-Iman',
-        'Unit SMPIT': 'SMP IT Dar el-Iman Padang',
-        'Unit SMAIT': 'SMA IT Dar el-Iman',
-        'Bidang SDM': 'Kantor Yayasan - Bidang SDM',
-        'Bidang Keuangan': 'Kantor Yayasan - Bidang Keuangan',
-        'Bidang Pembangunan': 'Kantor Yayasan - Bidang Pembangunan',
-        'Deiped': 'Dar el-Iman Peduli',
-        'Unit Taud-Saqu': 'TAUD SaQu Dar el-Iman',
-        'Unit Pondok Pesantren Putra': 'Pondok Pesantren Putra Dar el-Iman',
-        'Yayasan': 'Kantor Yayasan',
-        'Unit Pondok Pesantren Putri': 'Pondok Pesantren Putri Dar el-Iman',
-        'Divisi Pendidikan': 'Kantor Yayasan',
-        'SMPIT 50 Kota': 'SMP IT Dar el Iman 50 Kota',
-        'K3': 'Kantor Yayasan - K3',
-        'Bidang IT': 'Kantor Yayasan - Bidang IT',
-        'Bidang Sarana': 'Kantor Yayasan - Bidang Sarana',
-    };
-
-    if (unitName) {
-        if (unitMap[unitName]) {
-            unitName = unitMap[unitName];
-        } else if (unitMap[`Unit ${unitName}`]) {
-            unitName = unitMap[`Unit ${unitName}`];
-        } else {
-            // Remove "Unit " prefix if it exists but no mapping found
-            unitName = unitName.replace(/^Unit\s+/i, '').replace(/-/g, ' ');
-        }
-    }
-
-    if (unitName) {
-        const unit = await prisma.unit.findFirst({
-            where: { name: { contains: unitName } }
-        });
-        if (unit) unitId = unit.id;
-    }
-
-    if (!unitId) {
-        const yayasanUnit = await prisma.unit.findFirst({
-            where: { name: { contains: 'Kantor Yayasan' } }
-        });
-        if (yayasanUnit) unitId = yayasanUnit.id;
+    // Unit mapping (Attempt to resolve SIMAK unit to DB Unit accurately)
+    const unitResolution = await resolveSimakUnit(externalData, prisma);
+    const unitId = unitResolution.unit?.id || null;
+    if (unitResolution.rawUnitName) {
+        console.log(`[SIMAK Sync] NIY ${niy} unit "${unitResolution.rawUnitName}" -> ${unitResolution.unit?.name || 'NULL'} (id: ${unitId}, via: ${unitResolution.matchedBy})`);
     }
 
     if (!user) {
@@ -188,8 +141,16 @@ const syncExternalUser = async (niy, externalData, password) => {
             updateData.email = validEmail;
         }
 
-        // NEW: Auto-sync unit ONLY for 'USER' role & Semesterly (26 Jan & 26 Jun)
-        if (user.role === 'USER' && unitId && user.unitId !== unitId) {
+        // Auto-sync unit for 'USER' role (Semesterly: 26 Jan & 26 Jun)
+        // atau langsung perbaiki jika user belum punya unit / masih tersangkut di fallback Kantor Yayasan
+        const isMissingOrFallbackUnit =
+            !user.unitId || compactUnitKey(user.unit?.name) === 'kantoryayasan';
+        const canAutoUpdateUnit =
+            unitId &&
+            user.unitId !== unitId &&
+            (user.role === 'USER' || (!user.unitId && !unitResolution.isFallback));
+
+        if (canAutoUpdateUnit) {
             const now = new Date();
             const year = now.getFullYear();
 
@@ -217,7 +178,7 @@ const syncExternalUser = async (niy, externalData, password) => {
                 }
             });
 
-            if (!lastSync) {
+            if (!lastSync || (isMissingOrFallbackUnit && !unitResolution.isFallback)) {
                 console.log(`[SIMAK Sync] User ${user.username} unit changed from ${user.unitId} to ${unitId} (MRSD: ${mrsd.toLocaleDateString()})`);
                 updateData.unitId = unitId;
 
@@ -226,7 +187,9 @@ const syncExternalUser = async (niy, externalData, password) => {
                     data: {
                         userId: user.id,
                         action: 'SYNC',
-                        details: `Unit otomatis diperbarui dari SIMAK (Jan/Jun Rotation - Unit ID: ${user.unitId} -> ${unitId})`
+                        details: isMissingOrFallbackUnit && lastSync
+                            ? `Unit otomatis diperbaiki dari SIMAK (${user.unit?.name || 'Kosong'} -> ${unitResolution.unit?.name || unitId})`
+                            : `Unit otomatis diperbarui dari SIMAK (Jan/Jun Rotation - Unit ID: ${user.unitId} -> ${unitId})`
                     }
                 });
             } else {
