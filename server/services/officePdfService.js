@@ -604,12 +604,13 @@ async function generateSuratPDF(doc, setting) {
 }
 
 /**
- * Generate official 1-page BAST PDF matching the Procurement BAST layout 100%
+ * Generate official BAST PDF matching the Procurement BAST layout with multi-page pagination
  */
 async function generateBastPDF(doc, setting) {
     const pdfDoc = await PDFDocument.create();
-    const page = pdfDoc.addPage([595.28, 841.89]); // A4
+    let page = pdfDoc.addPage([595.28, 841.89]); // A4
     const { width, height } = page.getSize();
+    const bottomMargin = 48;
 
     const fontRegular = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const fontBold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
@@ -799,34 +800,55 @@ async function generateBastPDF(doc, setting) {
     const colKondisiX = colSatuanX + colSatuanW;
 
     const headerHeight = 17;
-    page.drawRectangle({
-        x: tblMargin,
-        y: y - headerHeight,
-        width: tblWidth,
-        height: headerHeight,
-        color: rgb(0.95, 0.96, 0.97),
-        borderColor: rgb(0.1, 0.1, 0.1),
-        borderWidth: 1
-    });
-
-    [colNamaX, colSpecX, colQtyX, colSatuanX, colKondisiX].forEach(bx => {
-        page.drawLine({
-            start: { x: bx, y },
-            end: { x: bx, y: y - headerHeight },
-            thickness: 1,
-            color: rgb(0.1, 0.1, 0.1)
+    const drawTableHeader = (targetPage, startY) => {
+        targetPage.drawRectangle({
+            x: tblMargin,
+            y: startY - headerHeight,
+            width: tblWidth,
+            height: headerHeight,
+            color: rgb(0.95, 0.96, 0.97),
+            borderColor: rgb(0.1, 0.1, 0.1),
+            borderWidth: 1
         });
-    });
 
-    const textYHeader = y - 12;
-    page.drawText('No', { x: colNoX + 7, y: textYHeader, size: 8.5, font: fontBold });
-    page.drawText('Nama Barang', { x: colNamaX + 6, y: textYHeader, size: 8.5, font: fontBold });
-    page.drawText('Spesifikasi / Merk', { x: colSpecX + 6, y: textYHeader, size: 8.5, font: fontBold });
-    page.drawText('Qty', { x: colQtyX + 11, y: textYHeader, size: 8.5, font: fontBold });
-    page.drawText('Satuan', { x: colSatuanX + 8, y: textYHeader, size: 8.5, font: fontBold });
-    page.drawText('Kondisi', { x: colKondisiX + 12, y: textYHeader, size: 8.5, font: fontBold });
+        [colNamaX, colSpecX, colQtyX, colSatuanX, colKondisiX].forEach(bx => {
+            targetPage.drawLine({
+                start: { x: bx, y: startY },
+                end: { x: bx, y: startY - headerHeight },
+                thickness: 1,
+                color: rgb(0.1, 0.1, 0.1)
+            });
+        });
 
-    y -= headerHeight;
+        const textYHeader = startY - 12;
+        targetPage.drawText('No', { x: colNoX + 7, y: textYHeader, size: 8.5, font: fontBold });
+        targetPage.drawText('Nama Barang', { x: colNamaX + 6, y: textYHeader, size: 8.5, font: fontBold });
+        targetPage.drawText('Spesifikasi / Merk', { x: colSpecX + 6, y: textYHeader, size: 8.5, font: fontBold });
+        targetPage.drawText('Qty', { x: colQtyX + 11, y: textYHeader, size: 8.5, font: fontBold });
+        targetPage.drawText('Satuan', { x: colSatuanX + 8, y: textYHeader, size: 8.5, font: fontBold });
+        targetPage.drawText('Kondisi', { x: colKondisiX + 12, y: textYHeader, size: 8.5, font: fontBold });
+
+        return startY - headerHeight;
+    };
+
+    const startContinuationPage = (subtitleText = '') => {
+        page = pdfDoc.addPage([595.28, 841.89]);
+        y = height - 42;
+        const contLabel = sanitizeTextForWinAnsi(
+            subtitleText || `Lanjutan Berita Acara Serah Terima Barang (BAST) - ${numText}`
+        );
+        page.drawText(contLabel, { x: margin, y, size: 8.5, font: fontItalic, color: grayText });
+        y -= 10;
+        page.drawLine({
+            start: { x: margin, y },
+            end: { x: width - margin, y },
+            thickness: 0.6,
+            color: rgb(0.75, 0.78, 0.82)
+        });
+        y -= 12;
+    };
+
+    y = drawTableHeader(page, y);
 
     let items = [];
     if (Array.isArray(contentData)) {
@@ -849,10 +871,31 @@ async function generateBastPDF(doc, setting) {
         page.drawText('Tidak ada rincian barang', { x: tblMargin + 10, y: y - 13, size: 8.5, font: fontItalic });
         y -= rowH;
     } else {
-        const maxItems = Math.min(items.length, 12);
-        const rowH = maxItems > 6 ? 15 : 17;
-        for (let i = 0; i < maxItems; i++) {
-            const it = items[i];
+        const baseRowH = items.length > 6 ? 15 : 17;
+        const cellLineHeight = 10;
+        for (let i = 0; i < items.length; i++) {
+            const it = items[i] || {};
+            const itName = sanitizeTextForWinAnsi(it.name || '-');
+            const itBrand = it.brand ? ` (${sanitizeTextForWinAnsi(it.brand)})` : '';
+            const itSpec = sanitizeTextForWinAnsi(it.spec || '-') + itBrand;
+            const rawQty = (it.qty !== undefined && it.qty !== null && it.qty !== '')
+                ? it.qty
+                : (it.quantity !== undefined && it.quantity !== null && it.quantity !== '' ? it.quantity : 1);
+            const itQty = sanitizeTextForWinAnsi(String(rawQty));
+            const itUnit = sanitizeTextForWinAnsi(it.unit || 'Unit');
+            const itCond = sanitizeTextForWinAnsi(it.condition || 'Baik');
+
+            const nameLines = wrapText(itName, colNamaW - 10, fontBold, 8);
+            const specLines = wrapText(itSpec, colSpecW - 10, fontRegular, 8);
+            const maxLines = Math.max(1, nameLines.length, specLines.length);
+            const rowH = Math.max(baseRowH, maxLines * cellLineHeight + 6);
+
+            // Jika baris melebihi batas bawah halaman, buat halaman baru dan cetak ulang header tabel
+            if (y - rowH < bottomMargin) {
+                startContinuationPage(`Lanjutan Rincian Barang BAST (${numText})`);
+                y = drawTableHeader(page, y);
+            }
+
             page.drawRectangle({
                 x: tblMargin,
                 y: y - rowH,
@@ -872,29 +915,37 @@ async function generateBastPDF(doc, setting) {
                 });
             });
 
-            const rowTextY = y - (rowH - 5);
-            const itName = sanitizeTextForWinAnsi(it.name || '-');
-            const itBrand = it.brand ? ` (${sanitizeTextForWinAnsi(it.brand)})` : '';
-            const itSpec = sanitizeTextForWinAnsi(it.spec || '-') + itBrand;
-            const itQty = String(it.qty || 1);
-            const itUnit = sanitizeTextForWinAnsi(it.unit || 'Unit');
-            const itCond = sanitizeTextForWinAnsi(it.condition || 'Baik');
+            const firstLineY = maxLines === 1 ? y - (rowH - 5) : y - 10.5;
+            const noStr = String(i + 1);
+            const noW = fontRegular.widthOfTextAtSize(noStr, 8);
+            const qtyW = fontRegular.widthOfTextAtSize(itQty, 8);
+            const unitW = fontRegular.widthOfTextAtSize(itUnit, 8);
+            const condW = fontBold.widthOfTextAtSize(itCond, 8);
 
-            page.drawText(String(i + 1), { x: colNoX + 9, y: rowTextY, size: 8, font: fontRegular });
-            page.drawText(itName, { x: colNamaX + 5, y: rowTextY, size: 8, font: fontBold, maxWidth: colNamaW - 8 });
-            page.drawText(itSpec, { x: colSpecX + 5, y: rowTextY, size: 8, font: fontRegular, maxWidth: colSpecW - 8 });
-            page.drawText(itQty, { x: colQtyX + 13, y: rowTextY, size: 8, font: fontRegular });
-            page.drawText(itUnit, { x: colSatuanX + 8, y: rowTextY, size: 8, font: fontRegular });
-            page.drawText(itCond, { x: colKondisiX + 14, y: rowTextY, size: 8, font: fontBold, color: rgb(0.08, 0.5, 0.24) });
+            page.drawText(noStr, { x: colNoX + Math.max(3, (colNoW - noW) / 2), y: firstLineY, size: 8, font: fontRegular });
+            nameLines.forEach((line, lIdx) => {
+                page.drawText(line, { x: colNamaX + 5, y: firstLineY - (lIdx * cellLineHeight), size: 8, font: fontBold, maxWidth: colNamaW - 8 });
+            });
+            specLines.forEach((line, lIdx) => {
+                page.drawText(line, { x: colSpecX + 5, y: firstLineY - (lIdx * cellLineHeight), size: 8, font: fontRegular, maxWidth: colSpecW - 8 });
+            });
+            page.drawText(itQty, { x: colQtyX + Math.max(3, (colQtyW - qtyW) / 2), y: firstLineY, size: 8, font: fontRegular });
+            page.drawText(itUnit, { x: colSatuanX + Math.max(3, (colSatuanW - unitW) / 2), y: firstLineY, size: 8, font: fontRegular, maxWidth: colSatuanW - 6 });
+            page.drawText(itCond, { x: colKondisiX + Math.max(3, (colKondisiW - condW) / 2), y: firstLineY, size: 8, font: fontBold, color: rgb(0.08, 0.5, 0.24) });
 
             y -= rowH;
         }
     }
     y -= 10;
 
-    // ── 8. PENUTUP ──
+    // ── 8. PENUTUP & TANDA TANGAN ──
     const closingText = 'Demikian Berita Acara Serah Terima (BAST) ini dibuat dan ditandatangani oleh kedua belah pihak dengan sebenar-benarnya tanpa adanya paksaan dari pihak manapun, untuk dapat dipergunakan sebagaimana mestinya.';
     const closeLines = wrapText(closingText, contentWidth, fontRegular, 9.5);
+    const closingAndSigNeeded = (closeLines.length * 12) + 8 + 15 + 11 + 58 + 12 + 10 + 14;
+    if (y - closingAndSigNeeded < bottomMargin) {
+        startContinuationPage(`Lanjutan Pengesahan Berita Acara Serah Terima Barang (${numText})`);
+    }
+
     closeLines.forEach(l => {
         page.drawText(l, { x: margin, y, size: 9.5, font: fontRegular });
         y -= 12;
@@ -916,7 +967,7 @@ async function generateBastPDF(doc, setting) {
 
     page.drawText('Yang Menerima', { x: sigCol2X, y, size: 8.5, font: fontRegular, color: rgb(0.3, 0.3, 0.3) });
     page.drawText('Yang Menyerahkan', { x: sigCol1X, y, size: 8.5, font: fontRegular, color: rgb(0.3, 0.3, 0.3) });
-    y -= 52;
+    y -= 58;
 
     // Pihak 2 Signature
     const p2Sig = doc.party2Signature || contentData.receiverSignature;
@@ -952,7 +1003,7 @@ async function generateBastPDF(doc, setting) {
             const qrImg = await pdfDoc.embedPng(qrBytes);
             const qrSize = 46;
             const qrX = sigCol1X;
-            const qrY = y + 4;
+            const qrY = y + 9;
             page.drawImage(qrImg, { x: qrX, y: qrY, width: qrSize, height: qrSize });
 
             const sarprasPath = path.join(__dirname, '../assets/sarpras.jpeg');
@@ -1008,9 +1059,26 @@ async function generateBastPDF(doc, setting) {
     page.drawText(p2Org, { x: sigCol2X, y, size: 7.5, font: fontRegular, color: rgb(0.4, 0.4, 0.4) });
     page.drawText(p1Org, { x: sigCol1X, y, size: 7.5, font: fontRegular, color: rgb(0.4, 0.4, 0.4) });
 
-    // Strictly 1 page: ONLY draw Lampiran if user explicitly provided lampiranText
+    // Only draw Lampiran if user explicitly provided lampiranText
     if (contentData.lampiranText && contentData.lampiranText.trim()) {
         await drawLampiranSection(pdfDoc, doc, fontBold, fontRegular);
+    }
+
+    // Tambahkan penomoran halaman bila BAST terdiri lebih dari 1 halaman
+    const bastPages = pdfDoc.getPages();
+    if (bastPages.length > 1) {
+        bastPages.forEach((pg, pIdx) => {
+            const pWidth = pg.getSize().width;
+            const pgText = `Halaman ${pIdx + 1} dari ${bastPages.length}`;
+            const pgW = fontItalic.widthOfTextAtSize(pgText, 8);
+            pg.drawText(pgText, {
+                x: pWidth - margin - pgW,
+                y: 22,
+                size: 8,
+                font: fontItalic,
+                color: grayText
+            });
+        });
     }
 
     return await pdfDoc.save();
