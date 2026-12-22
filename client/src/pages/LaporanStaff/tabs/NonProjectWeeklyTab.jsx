@@ -684,6 +684,11 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
             alert('Silakan pilih Template Rutin Saya yang sudah di-ACC terlebih dahulu.');
             return;
         }
+        const trimmedNotes = String(routineForm.notes || '').trim();
+        if (!trimmedNotes) {
+            alert('Keterangan / Catatan Kegiatan wajib diisi.');
+            return;
+        }
         setSavingRoutine(true);
         try {
             const fd = new FormData();
@@ -695,7 +700,7 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
             fd.append('metricValue', routineForm.metricValue);
             fd.append('metricTarget', routineForm.metricTarget);
             fd.append('status', routineForm.status);
-            fd.append('notes', routineForm.notes || '');
+            fd.append('notes', trimmedNotes);
             if (routineForm.entryDate) {
                 fd.append('entryDate', routineForm.entryDate);
             }
@@ -2237,12 +2242,15 @@ export default function NonProjectWeeklyTab({ user = {}, isKabid = false, setLig
                                     </div>
 
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Keterangan / Catatan Kegiatan (Opsional)</label>
+                                        <label className="block text-xs font-bold text-slate-600 uppercase mb-1">
+                                            Keterangan / Catatan Kegiatan <span className="text-rose-600">*</span>
+                                        </label>
                                         <textarea
                                             rows={2}
+                                            required
                                             value={routineForm.notes}
                                             onChange={(e) => setRoutineForm({ ...routineForm, notes: e.target.value })}
-                                            placeholder="Tambahkan keterangan atau catatan detail kegiatan..."
+                                            placeholder="Wajib tuliskan keterangan atau catatan detail kegiatan yang dikerjakan..."
                                             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-500"
                                         />
                                     </div>

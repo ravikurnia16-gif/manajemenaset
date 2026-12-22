@@ -188,6 +188,15 @@ function computeProjectProgress(items = []) {
     return Math.round(total / items.length);
 }
 
+function resolveStepProgressStatus(progressPercent, explicitStatus) {
+    const pct = Math.min(100, Math.max(0, parseInt(progressPercent, 10) || 0));
+    if (explicitStatus === 'DITUNDA') return 'DITUNDA';
+    if (pct >= 100) return 'SELESAI';
+    if (pct > 0) return 'ON_PROGRESS';
+    if (explicitStatus === 'ON_PROGRESS') return 'ON_PROGRESS';
+    return 'BELUM_MULAI';
+}
+
 /**
  * Sinkronkan otomatis setiap input/update dari Proyek Tahunan & Non Proyek
  * ke Laporan Harian (PersonnelReport) milik user pada tanggal hari ini (atau entryDate)
@@ -314,6 +323,84 @@ async function syncActivityToDailyReport({
 // 1. PROYEK TAHUNAN & LANGKAH PEKERJAAN
 // ==========================================
 
+async function reconcileLeafProgress(item, latestLog, modelDelegate) {
+    const curPct = Number(item.progressPercent) || 0;
+    const latestPct = latestLog ? Math.min(100, Math.max(0, Number(latestLog.progressPercent) || 0)) : 0;
+
+    if (curPct === 0 && item.status === 'BELUM_MULAI' && latestPct > 0) {
+        const restoredStatus = resolveStepProgressStatus(latestPct, latestLog.status);
+        await modelDelegate.update({
+            where: { id: item.id },
+            data: { progressPercent: latestPct, status: restoredStatus }
+        });
+        item.progressPercent = latestPct;
+        item.status = restoredStatus;
+        return true;
+    }
+
+    if (curPct > 0 && item.status === 'BELUM_MULAI') {
+        const fixedStatus = resolveStepProgressStatus(curPct, item.status);
+        await modelDelegate.update({
+            where: { id: item.id },
+            data: { status: fixedStatus }
+        });
+        item.status = fixedStatus;
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * Pulihkan progress/status langkah atau sub-langkah yang sempat ter-reset ke 0% / BELUM_MULAI
+ * akibat edit proyek, padahal riwayat log terakhir sudah mencatat progress > 0%.
+ */
+async function reconcileProjectProgressFromLogs(projects = []) {
+    if (!Array.isArray(projects) || projects.length === 0) return;
+    for (const p of projects) {
+        let projectChanged = false;
+        for (const s of (p.steps || [])) {
+            const subs = Array.isArray(s.subSteps) ? s.subSteps : [];
+            if (subs.length > 0) {
+                let stepChanged = false;
+                for (const sub of subs) {
+                    const latestSubLog = Array.isArray(sub.logs) && sub.logs.length > 0 ? sub.logs[0] : null;
+                    if (await reconcileLeafProgress(sub, latestSubLog, prisma.saranaProjectSubStep)) {
+                        stepChanged = true;
+                    }
+                }
+                const expectedStepAvg = computeProjectProgress(subs);
+                const expectedStepStatus = resolveStepProgressStatus(expectedStepAvg);
+                if (stepChanged || Number(s.progressPercent || 0) !== expectedStepAvg || s.status !== expectedStepStatus) {
+                    await prisma.saranaProjectStep.update({
+                        where: { id: s.id },
+                        data: { progressPercent: expectedStepAvg, status: expectedStepStatus }
+                    });
+                    s.progressPercent = expectedStepAvg;
+                    s.status = expectedStepStatus;
+                    projectChanged = true;
+                }
+            } else {
+                const directLogs = Array.isArray(s.logs) ? s.logs.filter((lg) => !lg.subStepId) : [];
+                if (await reconcileLeafProgress(s, directLogs[0] || null, prisma.saranaProjectStep)) {
+                    projectChanged = true;
+                }
+            }
+        }
+        if (projectChanged && p.status !== 'DRAFT' && p.status !== 'DITUNDA') {
+            const acc = computeProjectProgress(p.steps || []);
+            const expectedProjStatus = (p.steps || []).length > 0 && acc >= 100 ? 'SELESAI' : 'ON_PROGRESS';
+            if (p.status !== expectedProjStatus) {
+                await prisma.saranaAnnualProject.update({
+                    where: { id: p.id },
+                    data: { status: expectedProjStatus }
+                });
+                p.status = expectedProjStatus;
+            }
+        }
+    }
+}
+
 async function listProjects(user) {
     const projects = await prisma.saranaAnnualProject.findMany({
         include: {
@@ -338,6 +425,8 @@ async function listProjects(user) {
         },
         orderBy: [{ status: 'asc' }, { id: 'asc' }]
     });
+
+    await reconcileProjectProgressFromLogs(projects);
 
     const kabid = isKabidSarana(user);
     const adminAset = isAdminAset(user);
@@ -1250,8 +1339,6 @@ async function updateProject(projectId, data, user = null) {
         });
 
         if (Array.isArray(steps)) {
-            const kabid = isKabidSarana(user);
-            const uid = Number(user?.id);
             const existingStepById = new Map((existing.steps || []).map((st) => [st.id, st]));
             const existingSubById = new Map(
                 (existing.steps || []).flatMap((st) => st.subSteps || []).map((sb) => [sb.id, sb])
@@ -1279,10 +1366,9 @@ async function updateProject(projectId, data, user = null) {
                 const targetStepIdParsed = s.id ? parseInt(s.id, 10) : null;
                 const prevStep = targetStepIdParsed ? existingStepById.get(targetStepIdParsed) : null;
                 const nextStepPicId = hasSubSteps ? null : (s.picUserId ? parseInt(s.picUserId, 10) : null);
-                const canUpdateStepPct = !hasSubSteps && (
-                    kabid || (uid > 0 && (prevStep ? Number(prevStep.picUserId) === uid : nextStepPicId === uid))
-                );
 
+                // Jangan pernah menimpa progressPercent/status langkah yang sudah ada saat Edit Proyek;
+                // pembaruan progress dilakukan khusus lewat modal Update Progress agar riwayat log sinkron.
                 const payload = {
                     stepOrder: idx + 1,
                     title: String(s.title).trim(),
@@ -1295,15 +1381,10 @@ async function updateProject(projectId, data, user = null) {
                     ...(s.weightPercent !== undefined
                         ? { weightPercent: Math.min(100, Math.max(0, parseInt(s.weightPercent, 10) || 0)) }
                         : {}),
-                    ...(canUpdateStepPct && s.progressPercent !== undefined
-                        ? { progressPercent: Math.min(100, Math.max(0, parseInt(s.progressPercent, 10) || 0)) }
-                        : (!prevStep && !hasSubSteps ? { progressPercent: 0 } : {})),
-                    ...(canUpdateStepPct && s.status !== undefined
-                        ? { status: s.status }
-                        : (!prevStep && !hasSubSteps ? { status: 'BELUM_MULAI' } : {}))
+                    ...(!prevStep && !hasSubSteps ? { progressPercent: 0, status: 'BELUM_MULAI' } : {})
                 };
 
-                let targetStepId = targetStepIdParsed;
+                let targetStepId = prevStep ? targetStepIdParsed : null;
                 if (targetStepId) {
                     await tx.saranaProjectStep.update({
                         where: { id: targetStepId },
@@ -1324,8 +1405,8 @@ async function updateProject(projectId, data, user = null) {
                     const subIdParsed = sub.id ? parseInt(sub.id, 10) : null;
                     const prevSub = subIdParsed ? existingSubById.get(subIdParsed) : null;
                     const nextSubPicId = sub.picUserId ? parseInt(sub.picUserId, 10) : null;
-                    const canUpdateSubPct = kabid || (uid > 0 && (prevSub ? Number(prevSub.picUserId) === uid : nextSubPicId === uid));
 
+                    // Pertahankan progressPercent & status sub-langkah yang sudah ada
                     const subPayload = {
                         stepId: targetStepId,
                         subStepOrder: sIdx + 1,
@@ -1339,12 +1420,7 @@ async function updateProject(projectId, data, user = null) {
                         ...(sub.weightPercent !== undefined
                             ? { weightPercent: Math.min(100, Math.max(0, parseInt(sub.weightPercent, 10) || 0)) }
                             : {}),
-                        ...(canUpdateSubPct && sub.progressPercent !== undefined
-                            ? { progressPercent: Math.min(100, Math.max(0, parseInt(sub.progressPercent, 10) || 0)) }
-                            : (!prevSub ? { progressPercent: 0 } : {})),
-                        ...(canUpdateSubPct && sub.status !== undefined
-                            ? { status: sub.status }
-                            : (!prevSub ? { status: 'BELUM_MULAI' } : {}))
+                        ...(!prevSub ? { progressPercent: 0, status: 'BELUM_MULAI' } : {})
                     };
 
                     if (subIdParsed && prevSub) {
@@ -1454,7 +1530,7 @@ async function updateStepProgress(stepId, data, user) {
 
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? step.progressPercent, 10) || 0));
     const activityNote = data.activityNote !== undefined ? String(data.activityNote || '').trim() : step.lastActivityNote;
-    const status = data.status || (progressPercent >= 100 ? 'SELESAI' : progressPercent > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI');
+    const status = resolveStepProgressStatus(progressPercent, data.status);
     const photoUrls = Array.isArray(data.photoUrls)
         ? data.photoUrls.filter(Boolean).map((u) => String(u).trim())
         : (data.photoUrl ? [String(data.photoUrl).trim()] : []);
@@ -1539,7 +1615,7 @@ async function updateSubStepProgress(subStepId, data, user) {
 
     const progressPercent = Math.min(100, Math.max(0, parseInt(data.progressPercent ?? subStep.progressPercent, 10) || 0));
     const activityNote = data.activityNote !== undefined ? String(data.activityNote || '').trim() : subStep.lastActivityNote;
-    const status = data.status || (progressPercent >= 100 ? 'SELESAI' : progressPercent > 0 ? 'ON_PROGRESS' : 'BELUM_MULAI');
+    const status = resolveStepProgressStatus(progressPercent, data.status);
     const photoUrls = Array.isArray(data.photoUrls)
         ? data.photoUrls.filter(Boolean).map((u) => String(u).trim())
         : (data.photoUrl ? [String(data.photoUrl).trim()] : []);
@@ -2016,6 +2092,13 @@ async function createRoutineActivity(data, user) {
     const frequency = templateRecord.frequency || 'MINGGUAN';
     const metricType = templateRecord.metricType || 'JUMLAH';
     const metricValue = data.metricValue ? String(data.metricValue).trim() : '';
+    const notesText = String(data.notes || '').trim();
+    if (!notesText) {
+        throw Object.assign(
+            new Error('Keterangan / catatan kegiatan rutin wajib diisi.'),
+            { statusCode: 400 }
+        );
+    }
     let metricTarget = templateRecord.metricTarget ? String(templateRecord.metricTarget).trim() : '';
     if (!metricTarget && frequency === 'SESUAI_KEBUTUHAN') metricTarget = 'Sesuai Permintaan';
     else if (!metricTarget && metricType === 'PERSENTASE') metricTarget = '100%';
@@ -2030,7 +2113,7 @@ async function createRoutineActivity(data, user) {
         metricValue: metricValue || '-',
         metricTarget: metricTarget || '',
         status: resolvedStatus,
-        notes: data.notes ? String(data.notes).trim() : '',
+        notes: notesText,
         photoUrl: data.photoUrl || null,
         actorName,
         loggedAt: new Date().toISOString()
@@ -2046,7 +2129,7 @@ async function createRoutineActivity(data, user) {
             metricValue,
             metricTarget,
             status: resolvedStatus,
-            notes: data.notes ? String(data.notes).trim() : null,
+            notes: notesText,
             photoUrl: data.photoUrl || null,
             entryDate,
             entryLogs: [initialLog],
@@ -2094,13 +2177,22 @@ async function updateRoutineActivity(id, data, user) {
     );
     const todayYmd = getNowWIB().format('YYYY-MM-DD');
     const nextEntryDate = data.entryDate !== undefined ? data.entryDate : todayYmd;
+    const incomingNotes = data.notes !== undefined
+        ? String(data.notes || '').trim()
+        : String(existing.notes || '').trim();
+    if (!incomingNotes) {
+        throw Object.assign(
+            new Error('Keterangan / catatan kegiatan rutin wajib diisi.'),
+            { statusCode: 400 }
+        );
+    }
     const prevLogs = Array.isArray(existing.entryLogs) ? existing.entryLogs : [];
     const newLog = {
         entryDate: nextEntryDate,
         metricValue: nextMetricValue || '-',
         metricTarget: nextMetricTarget || '',
         status: nextStatus,
-        notes: data.notes !== undefined ? String(data.notes || '').trim() : (existing.notes || ''),
+        notes: incomingNotes,
         photoUrl: data.photoUrl !== undefined ? data.photoUrl : (existing.photoUrl || null),
         actorName: user?.name || user?.username || 'Staff',
         loggedAt: new Date().toISOString()
@@ -2119,7 +2211,7 @@ async function updateRoutineActivity(id, data, user) {
             status: nextStatus,
             entryDate: nextEntryDate,
             entryLogs: nextLogs,
-            ...(data.notes !== undefined ? { notes: data.notes ? String(data.notes).trim() : null } : {}),
+            ...(data.notes !== undefined ? { notes: incomingNotes } : {}),
             ...(data.photoUrl !== undefined ? { photoUrl: data.photoUrl } : {})
         }
     });
