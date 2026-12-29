@@ -7,6 +7,7 @@ router.get('/', verifyToken, disposalController.getAllDisposals);
 router.get('/auctions', verifyToken, disposalController.getAuctions);
 router.get('/:id', verifyToken, disposalController.getDisposalDetail);
 router.post('/', verifyToken, disposalController.createDisposal); // Anyone authenticated can propose
+router.patch('/review/bulk', verifyToken, authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET']), disposalController.reviewMultipleDisposals);
 router.patch('/:id/review', verifyToken, authorizeRole(['SUPER_ADMIN', 'ADMIN_ASET']), disposalController.reviewDisposal);
 
 // Bidding Routes

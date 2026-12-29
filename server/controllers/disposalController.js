@@ -133,6 +133,74 @@ exports.createDisposal = async (req, res) => {
 };
 
 /**
+ * Notify disposal proposers about single or bulk review results.
+ */
+const notifyDisposalReviewResult = async (proposals, status, rejectionReason) => {
+    const isApproved = status === 'APPROVED';
+    const groupedByProposer = new Map();
+
+    for (const p of proposals) {
+        if (!p.proposedById) continue;
+        if (!groupedByProposer.has(p.proposedById)) {
+            groupedByProposer.set(p.proposedById, []);
+        }
+        groupedByProposer.get(p.proposedById).push(p);
+    }
+
+    const notifTitle = `Penghapusan Aset ${isApproved ? 'Disetujui' : 'Ditolak'}`;
+    const notifType = isApproved ? 'SUCCESS' : 'WARNING';
+
+    for (const [proposerId, items] of groupedByProposer.entries()) {
+        const reasonSuffix = !isApproved ? ` Alasan: ${rejectionReason || '-'}` : '';
+        const notifMsg = items.length === 1
+            ? `Usulan penghapusan aset "${items[0].asset?.name || '-'}" Anda telah ${isApproved ? 'disetujui' : 'ditolak'}.${reasonSuffix}`
+            : `${items.length} usulan penghapusan aset Anda telah ${isApproved ? 'disetujui' : 'ditolak'}.${reasonSuffix}`;
+
+        try {
+            await createNotification(proposerId, notifTitle, notifMsg, notifType, '/disposals');
+        } catch (notifErr) {
+            console.error('Failed to send in-app notification for disposal review:', notifErr);
+        }
+    }
+};
+
+/**
+ * Apply status decision and mark approved assets as DISPOSED inside a transaction.
+ */
+const applyDisposalReviewDecision = async (tx, pendingProposals, { status, rejectionReason, approvedAt, userId }) => {
+    const now = new Date();
+    const pendingIds = pendingProposals.map(p => p.id);
+    const updateData = {
+        status,
+        rejectionReason: status === 'REJECTED' ? (rejectionReason || null) : null,
+        reviewedById: userId,
+        reviewedAt: now
+    };
+
+    if (status === 'APPROVED') {
+        updateData.disposalDate = approvedAt ? new Date(approvedAt) : now;
+    }
+
+    await tx.assetDisposal.updateMany({
+        where: { id: { in: pendingIds } },
+        data: updateData
+    });
+
+    if (status === 'APPROVED') {
+        const approvedAssetIds = [...new Set(pendingProposals.map(p => p.assetId))];
+        await tx.asset.updateMany({
+            where: { id: { in: approvedAssetIds } },
+            data: { condition: 'DISPOSED' }
+        });
+    }
+
+    return tx.assetDisposal.findMany({
+        where: { id: { in: pendingIds } },
+        include: { asset: true }
+    });
+};
+
+/**
  * Admin review: Approve or Reject
  */
 exports.reviewDisposal = async (req, res) => {
@@ -140,8 +208,12 @@ exports.reviewDisposal = async (req, res) => {
     const { status, rejectionReason, approvedAt } = req.body; // status: 'APPROVED' or 'REJECTED'
     const userId = req.user.id;
 
+    if (!['APPROVED', 'REJECTED'].includes(status)) {
+        return res.status(400).json({ error: 'Status review tidak valid' });
+    }
+
     try {
-        const result = await prisma.$transaction(async (tx) => {
+        const updatedList = await prisma.$transaction(async (tx) => {
             const proposal = await tx.assetDisposal.findUnique({
                 where: { id: parseInt(id) },
                 include: { asset: true }
@@ -150,44 +222,82 @@ exports.reviewDisposal = async (req, res) => {
             if (!proposal) throw new Error('Usulan tidak ditemukan');
             if (proposal.status !== 'PENDING') throw new Error('Usulan ini sudah diproses sebelumnya');
 
-            const updatedDisposal = await tx.assetDisposal.update({
-                where: { id: parseInt(id) },
-                data: {
-                    status,
-                    rejectionReason: status === 'REJECTED' ? rejectionReason : null,
-                    reviewedById: userId,
-                    reviewedAt: new Date(),
-                    disposalDate: status === 'APPROVED' ? (approvedAt ? new Date(approvedAt) : new Date()) : proposal.disposalDate
-                }
+            return applyDisposalReviewDecision(tx, [proposal], {
+                status,
+                rejectionReason,
+                approvedAt,
+                userId
             });
-
-            // If APPROVED, update asset condition
-            if (status === 'APPROVED') {
-                await tx.asset.update({
-                    where: { id: proposal.assetId },
-                    data: { condition: 'DISPOSED' }
-                });
-            }
-
-            // --- In-App Notification (Phase 3) ---
-            const notifTitle = `Penghapusan Aset ${status === 'APPROVED' ? 'Disetujui' : 'Ditolak'}`;
-            const notifMsg = `Usulan penghapusan aset "${proposal.asset.name}" Anda telah ${status === 'APPROVED' ? 'disetujui' : 'ditolak'}.${status === 'REJECTED' ? ` Alasan: ${rejectionReason || '-'}` : ''}`;
-            const notifType = status === 'APPROVED' ? 'SUCCESS' : 'WARNING';
-
-            await createNotification(
-                proposal.proposedById,
-                notifTitle,
-                notifMsg,
-                notifType,
-                '/disposals' // Or detail page if exists
-            );
-
-            return updatedDisposal;
         });
 
-        res.json({ message: `Usulan berhasil ${status === 'APPROVED' ? 'disetujui' : 'ditolak'}`, data: result });
+        await notifyDisposalReviewResult(updatedList, status, rejectionReason);
+
+        res.json({ message: `Usulan berhasil ${status === 'APPROVED' ? 'disetujui' : 'ditolak'}`, data: updatedList[0] });
     } catch (error) {
         console.error('Review Disposal Error:', error);
+        res.status(500).json({ error: error.message });
+    }
+};
+
+/**
+ * Admin bulk review: Approve or Reject multiple pending proposals at once
+ */
+exports.reviewMultipleDisposals = async (req, res) => {
+    const { ids, status, rejectionReason, approvedAt } = req.body;
+    const userId = req.user.id;
+
+    if (!['APPROVED', 'REJECTED'].includes(status)) {
+        return res.status(400).json({ error: 'Status review tidak valid' });
+    }
+
+    const numericIds = Array.isArray(ids)
+        ? [...new Set(ids.map(id => parseInt(id, 10)).filter(n => !Number.isNaN(n)))]
+        : [];
+
+    if (numericIds.length === 0) {
+        return res.status(400).json({ error: 'Tidak ada usulan yang dipilih' });
+    }
+
+    try {
+        const result = await prisma.$transaction(async (tx) => {
+            const proposals = await tx.assetDisposal.findMany({
+                where: { id: { in: numericIds } },
+                include: { asset: true }
+            });
+
+            const pendingProposals = proposals.filter(p => p.status === 'PENDING');
+            if (pendingProposals.length === 0) {
+                return { processed: [], skippedCount: numericIds.length };
+            }
+
+            const processed = await applyDisposalReviewDecision(tx, pendingProposals, {
+                status,
+                rejectionReason,
+                approvedAt,
+                userId
+            });
+
+            return {
+                processed,
+                skippedCount: numericIds.length - pendingProposals.length
+            };
+        });
+
+        if (result.processed.length === 0) {
+            return res.status(400).json({ error: 'Semua usulan terpilih sudah diproses sebelumnya atau tidak ditemukan' });
+        }
+
+        await notifyDisposalReviewResult(result.processed, status, rejectionReason);
+
+        const actionLabel = status === 'APPROVED' ? 'disetujui' : 'ditolak';
+        res.json({
+            message: `${result.processed.length} usulan penghapusan berhasil ${actionLabel}`,
+            processedCount: result.processed.length,
+            skippedCount: result.skippedCount,
+            data: result.processed
+        });
+    } catch (error) {
+        console.error('Bulk Review Disposal Error:', error);
         res.status(500).json({ error: error.message });
     }
 };

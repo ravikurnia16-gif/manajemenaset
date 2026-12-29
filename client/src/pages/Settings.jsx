@@ -6,6 +6,63 @@ import {
 } from 'lucide-react';
 import api from '../lib/axios';
 
+const getDriverMeta = (position = '') => {
+    const raw = String(position || '').trim();
+    const lower = raw.toLowerCase();
+    const hasSopir = /\bsopir\b/i.test(lower);
+    const hasDriver = /\bdriver\b/i.test(lower);
+    const isDriver = hasSopir || hasDriver;
+    const suffix = hasDriver && !hasSopir ? 'Driver' : 'Sopir';
+    const basePosition = raw
+        .replace(/\s*\/\s*Sopir/gi, '')
+        .replace(/Sopir\s*\/\s*/gi, '')
+        .replace(/\s*\/\s*Driver/gi, '')
+        .replace(/Driver\s*\/\s*/gi, '')
+        .replace(/^Sopir$/gi, '')
+        .replace(/^Driver$/gi, '')
+        .trim();
+    return { isDriver, suffix, basePosition };
+};
+
+const composePositionWithDriver = (basePosition = '', isDriver = false, suffix = 'Sopir') => {
+    const { basePosition: cleanBase } = getDriverMeta(basePosition);
+    if (!isDriver) return cleanBase;
+    const tag = suffix || 'Sopir';
+    return cleanBase ? `${cleanBase} / ${tag}` : tag;
+};
+
+const POSITION_OPTIONS = [
+    { label: 'Ketua Yayasan', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
+    { label: 'Sekretaris Yayasan', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
+    { label: 'Bendahara Yayasan', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
+    { label: 'Auditor', role: 'AUDITOR', scope: 'GLOBAL' },
+    { label: 'Kepala Bidang Sarana', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
+    { label: 'Staff Keuangan dan Administrasi', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Staff Manajemen Aset', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Staff Teknisi Aset', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Staff Gudang dan Logistik', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Staff Kendaraan', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Staff Infrastruktur IT', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Staff Desainer', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Kepala Bidang IT', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
+    { label: 'Staff Programming', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
+    { label: 'Staff IT', role: 'ADMIN_ASET', scope: 'GLOBAL' },
+    { label: 'Kepala Bidang SDM', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
+    { label: 'Staff SDM', role: 'USER', scope: 'UNIT' },
+    { label: 'Kepala Bidang Keuangan', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
+    { label: 'Staff Keuangan', role: 'USER', scope: 'UNIT' },
+    { label: 'Kepala Bidang Pembangunan', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
+    { label: 'Staff Pembangunan', role: 'ADMIN_PBG', scope: 'GLOBAL' },
+    { label: 'Kepala Bidang K3', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
+    { label: 'Staff K3', role: 'USER', scope: 'UNIT' },
+    { label: 'Wakil Divisi Pendidikan', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
+    { label: 'Staff Divisi Pendidikan', role: 'USER', scope: 'UNIT' },
+    { label: 'Kepala Unit', role: 'ADMIN_UNIT', scope: 'UNIT' },
+    { label: 'Sarpras Unit', role: 'ADMIN_UNIT', scope: 'UNIT' },
+    { label: 'Bendahara Unit', role: 'USER', scope: 'UNIT' },
+    { label: 'Staff Unit/divisi/bidang', role: 'USER', scope: 'UNIT' }
+];
+
 const Settings = () => {
     const [activeTab, setActiveTab] = useState('myProfile'); // Default to my profile
     const [settings, setSettings] = useState({
@@ -62,6 +119,10 @@ const Settings = () => {
         password: '',
         email: '',
         nip: '',
+        phone: '',
+        position: '',
+        isDriver: false,
+        driverSuffix: 'Sopir',
         role: 'USER',
         unitId: ''
     });
@@ -341,9 +402,19 @@ const Settings = () => {
     const handleSaveUser = async (e) => {
         e.preventDefault();
         try {
+            const finalPosition = composePositionWithDriver(
+                newUser.position,
+                Boolean(newUser.isDriver),
+                newUser.driverSuffix
+            );
+            const payload = {
+                ...newUser,
+                position: finalPosition || null,
+                isDriver: Boolean(newUser.isDriver)
+            };
             if (newUser.id) {
                 // UPDATE logic
-                const res = await api.put(`/users/${newUser.id}`, newUser);
+                const res = await api.put(`/users/${newUser.id}`, payload);
                 alert('User berhasil diperbarui!');
 
                 // If the updated user is the current user, sync localStorage and reload
@@ -357,11 +428,23 @@ const Settings = () => {
                 }
             } else {
                 // CREATE logic
-                await api.post('/users', newUser);
+                await api.post('/users', payload);
                 alert('User berhasil ditambahkan!');
             }
             setShowUserModal(false);
-            setNewUser({ username: '', name: '', password: '', email: '', nip: '', phone: '', position: '', role: 'USER', unitId: '' });
+            setNewUser({
+                username: '',
+                name: '',
+                password: '',
+                email: '',
+                nip: '',
+                phone: '',
+                position: '',
+                isDriver: false,
+                driverSuffix: 'Sopir',
+                role: 'USER',
+                unitId: ''
+            });
             fetchUsers();
         } catch (error) {
             alert(error.response?.data?.error || 'Gagal menyimpan user');
@@ -369,6 +452,7 @@ const Settings = () => {
     };
 
     const handleEditUser = (user) => {
+        const { isDriver, suffix, basePosition } = getDriverMeta(user.position);
         setNewUser({
             id: user.id,
             username: user.username,
@@ -377,7 +461,9 @@ const Settings = () => {
             email: user.email || '',
             nip: user.nip || '',
             phone: user.phone || '',
-            position: user.position || '',
+            position: basePosition,
+            isDriver,
+            driverSuffix: suffix,
             role: user.role,
             unitId: user.unitId || ''
         });
@@ -853,7 +939,19 @@ const Settings = () => {
                             </select>
                             <button
                                 onClick={() => {
-                                    setNewUser({ username: '', name: '', password: '', email: '', nip: '', phone: '', position: '', role: 'USER', unitId: '' });
+                                    setNewUser({
+                                        username: '',
+                                        name: '',
+                                        password: '',
+                                        email: '',
+                                        nip: '',
+                                        phone: '',
+                                        position: '',
+                                        isDriver: false,
+                                        driverSuffix: 'Sopir',
+                                        role: 'USER',
+                                        unitId: ''
+                                    });
                                     setShowPassword(false);
                                     setShowUserModal(true);
                                 }}
@@ -926,13 +1024,20 @@ const Settings = () => {
                                                     <div className="text-[10px] text-slate-500 italic">{user.position || '-'}</div>
                                                 </td>
                                                 <td className="px-6 py-4">
-                                                    <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${['SUPER_ADMIN', 'BIDANG_IT', 'KABID_SARPRAS'].includes(user.role) ? 'bg-purple-50 text-purple-600 border-purple-100' :
-                                                        user.role === 'ADMIN_ASET' ? 'bg-blue-50 text-blue-600 border-blue-100' :
-                                                            user.role === 'AUDITOR' ? 'bg-amber-50 text-amber-600 border-amber-100' :
-                                                                'bg-slate-50 text-slate-600 border-slate-100'
-                                                        }`}>
-                                                        {user.role}
-                                                    </span>
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${['SUPER_ADMIN', 'BIDANG_IT', 'KABID_SARPRAS'].includes(user.role) ? 'bg-purple-50 text-purple-600 border-purple-100' :
+                                                            user.role === 'ADMIN_ASET' ? 'bg-blue-50 text-blue-600 border-blue-100' :
+                                                                user.role === 'AUDITOR' ? 'bg-amber-50 text-amber-600 border-amber-100' :
+                                                                    'bg-slate-50 text-slate-600 border-slate-100'
+                                                            }`}>
+                                                            {user.role}
+                                                        </span>
+                                                        {getDriverMeta(user.position).isDriver && (
+                                                            <span className="px-2 py-0.5 rounded-full text-[9px] font-bold border bg-amber-50 text-amber-700 border-amber-200">
+                                                                DRIVER
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </td>
                                                 <td className="px-6 py-4 text-slate-500">
                                                     <div className="flex flex-col">
@@ -1023,13 +1128,13 @@ const Settings = () => {
             {/* Modal Tambah/Edit User */}
             {
                 showUserModal && (
-                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-                        <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 duration-200">
-                            <div className="p-6 border-b border-slate-50 flex justify-between items-center bg-slate-50/50">
+                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto">
+                        <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200 my-auto">
+                            <div className="p-6 border-b border-slate-50 flex justify-between items-center bg-slate-50/50 shrink-0">
                                 <h2 className="font-bold text-slate-800">{newUser.id ? 'Edit Pengguna' : 'Tambah Pengguna Baru'}</h2>
                                 <button onClick={() => setShowUserModal(false)} className="text-slate-400 hover:text-slate-600">&times;</button>
                             </div>
-                            <form onSubmit={handleSaveUser} className="p-6 space-y-4">
+                            <form onSubmit={handleSaveUser} className="p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
                                 <div className="grid grid-cols-2 gap-4">
                                     <div>
                                         <label className="block text-xs font-bold text-slate-500 uppercase mb-1">NIY (Login User)</label>
@@ -1105,53 +1210,7 @@ const Settings = () => {
                                     <select
                                         value={newUser.position || ''}
                                         onChange={e => {
-                                            const pos = [
-                                                { label: 'Ketua Yayasan', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
-                                                { label: 'Sekretaris Yayasan', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
-                                                { label: 'Bendahara Yayasan', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
-                                                { label: 'Auditor', role: 'AUDITOR', scope: 'GLOBAL' },
-
-                                                // BIDANG SARANA & PRASARANA
-                                                { label: 'Kepala Bidang Sarana', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
-                                                { label: 'Staff Keuangan dan Administrasi', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-                                                { label: 'Staff Manajemen Aset', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-                                                { label: 'Staff Teknisi Aset', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-                                                { label: 'Staff Gudang dan Logistik', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-                                                { label: 'Staff Kendaraan', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-                                                { label: 'Staff Infrastruktur IT', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-                                                { label: 'Staff Desainer', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-
-
-                                                // BIDANG IT
-                                                { label: 'Kepala Bidang IT', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
-                                                { label: 'Staff Programming', role: 'SUPER_ADMIN', scope: 'GLOBAL' },
-                                                { label: 'Staff IT', role: 'ADMIN_ASET', scope: 'GLOBAL' },
-
-                                                // BIDANG SDM
-                                                { label: 'Kepala Bidang SDM', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
-                                                { label: 'Staff SDM', role: 'USER', scope: 'UNIT' },
-
-                                                // BIDANG KEUANGAN
-                                                { label: 'Kepala Bidang Keuangan', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
-                                                { label: 'Staff Keuangan', role: 'USER', scope: 'UNIT' },
-
-                                                // BIDANG PEMBANGUNAN
-                                                { label: 'Kepala Bidang Pembangunan', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
-                                                { label: 'Staff Pembangunan', role: 'ADMIN_PBG', scope: 'GLOBAL' },
-
-                                                // BIDANG K3
-                                                { label: 'Kepala Bidang K3', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
-                                                { label: 'Staff K3', role: 'USER', scope: 'UNIT' },
-
-                                                // DIVISI PENDIDIKAN
-                                                { label: 'Wakil Divisi Pendidikan', role: 'KEPALA_BIDANG', scope: 'GLOBAL' },
-                                                { label: 'Staff Divisi Pendidikan', role: 'USER', scope: 'UNIT' },
-
-                                                { label: 'Kepala Unit', role: 'ADMIN_UNIT', scope: 'UNIT' },
-                                                { label: 'Sarpras Unit', role: 'ADMIN_UNIT', scope: 'UNIT' },
-                                                { label: 'Bendahara Unit', role: 'USER', scope: 'UNIT' },
-                                                { label: 'Staff Unit/divisi/bidang', role: 'USER', scope: 'UNIT' }
-                                            ].find(p => p.label === e.target.value);
+                                            const pos = POSITION_OPTIONS.find(p => p.label === e.target.value);
 
                                             if (pos) {
                                                 // Auto-assign Kantor Yayasan unit for global roles
@@ -1173,6 +1232,9 @@ const Settings = () => {
                                         className="w-full border border-slate-200 rounded-lg px-4 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none font-medium text-slate-700"
                                     >
                                         <option value="">-- PILIH JABATAN --</option>
+                                        {newUser.position && !POSITION_OPTIONS.some(p => p.label === newUser.position) && (
+                                            <option value={newUser.position}>{newUser.position}</option>
+                                        )}
                                         <optgroup label="Pengurus Yayasan (Global Access)">
                                             <option value="Ketua Yayasan">Ketua Yayasan</option>
                                             <option value="Sekretaris Yayasan">Sekretaris Yayasan</option>
@@ -1224,6 +1286,20 @@ const Settings = () => {
                                             </span>
                                         )}
                                     </div>
+                                    <label className="mt-2 flex items-start gap-2.5 p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 cursor-pointer select-none">
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(newUser.isDriver)}
+                                            onChange={e => setNewUser({ ...newUser, isDriver: e.target.checked })}
+                                            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                                        />
+                                        <div className="text-xs leading-snug">
+                                            <div className="font-bold text-slate-800">Pertahankan / Tetapkan Status Driver</div>
+                                            <div className="text-[10px] text-slate-600 mt-0.5">
+                                                Jabatan tersimpan: <span className="font-bold text-amber-800">{composePositionWithDriver(newUser.position, Boolean(newUser.isDriver), newUser.driverSuffix) || '-'}</span>
+                                            </div>
+                                        </div>
+                                    </label>
                                 </div>
 
                                 {['ADMIN_UNIT', 'USER'].includes(newUser.role) && (

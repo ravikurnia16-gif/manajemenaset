@@ -4,6 +4,39 @@ const jwt = require('jsonwebtoken');
 const { getUserCctvAccessMeta } = require('../utils/cctvAccessHelper');
 const prisma = new PrismaClient();
 
+function extractDriverInfo(position = '') {
+    const raw = String(position || '').trim();
+    const lower = raw.toLowerCase();
+    const hasSopir = /\bsopir\b/i.test(lower);
+    const hasDriver = /\bdriver\b/i.test(lower);
+    const isDriver = hasSopir || hasDriver;
+    const suffix = hasDriver && !hasSopir ? 'Driver' : 'Sopir';
+    const basePosition = raw
+        .replace(/\s*\/\s*Sopir/gi, '')
+        .replace(/Sopir\s*\/\s*/gi, '')
+        .replace(/\s*\/\s*Driver/gi, '')
+        .replace(/Driver\s*\/\s*/gi, '')
+        .replace(/^Sopir$/gi, '')
+        .replace(/^Driver$/gi, '')
+        .trim();
+    return { isDriver, suffix, basePosition };
+}
+
+function resolvePositionWithDriver(incomingPosition, existingPosition = null, explicitIsDriver = undefined) {
+    const incoming = extractDriverInfo(incomingPosition);
+    const existing = extractDriverInfo(existingPosition);
+    let shouldBeDriver;
+    if (explicitIsDriver !== undefined) {
+        shouldBeDriver = explicitIsDriver === true || explicitIsDriver === 'true' || explicitIsDriver === 1 || explicitIsDriver === '1';
+    } else {
+        // Pertahankan status driver lama jika pengubah jabatan tidak secara eksplisit menonaktifkannya
+        shouldBeDriver = incoming.isDriver || existing.isDriver;
+    }
+    const suffix = incoming.isDriver ? incoming.suffix : existing.suffix;
+    if (!shouldBeDriver) return incoming.basePosition || null;
+    return incoming.basePosition ? `${incoming.basePosition} / ${suffix}` : suffix;
+}
+
 exports.getAllUsers = async (req, res) => {
     try {
         const users = await prisma.user.findMany({
@@ -29,9 +62,10 @@ exports.getAllUsers = async (req, res) => {
 };
 
 exports.createUser = async (req, res) => {
-    const { username, name, email, password, role, nip, unitId, phone, position } = req.body;
+    const { username, name, email, password, role, nip, unitId, phone, position, isDriver } = req.body;
     try {
         const hashedPassword = await bcrypt.hash(password, 10);
+        const resolvedPosition = resolvePositionWithDriver(position, null, isDriver);
         const user = await prisma.user.create({
             data: {
                 username,
@@ -39,7 +73,7 @@ exports.createUser = async (req, res) => {
                 email: email || null,
                 nip: username, // Sync with username (NIY)
                 phone,
-                position,
+                position: resolvedPosition,
                 password: hashedPassword,
                 role: role || 'USER',
                 unitId: unitId ? parseInt(unitId) : null
@@ -57,15 +91,29 @@ exports.createUser = async (req, res) => {
 
 exports.updateUser = async (req, res) => {
     const { id } = req.params;
-    const { username, name, email, password, role, nip, unitId, phone, position } = req.body;
+    const { username, name, email, password, role, nip, unitId, phone, position, isDriver } = req.body;
     try {
+        const existingUser = await prisma.user.findUnique({
+            where: { id: parseInt(id) },
+            select: { id: true, position: true }
+        });
+        if (!existingUser) {
+            return res.status(404).json({ error: 'User tidak ditemukan' });
+        }
+
+        const resolvedPosition = position !== undefined
+            ? resolvePositionWithDriver(position, existingUser.position, isDriver)
+            : (isDriver !== undefined
+                ? resolvePositionWithDriver(existingUser.position, existingUser.position, isDriver)
+                : existingUser.position);
+
         const data = {
             username,
             name,
             email: email || null,
             nip: username, // Sync with username (NIY)
             phone,
-            position,
+            position: resolvedPosition,
             role: role || 'USER',
             unitId: unitId ? parseInt(unitId) : null
         };

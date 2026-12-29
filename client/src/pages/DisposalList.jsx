@@ -7,7 +7,8 @@ const DisposalList = () => {
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
     const [activeTab, setActiveTab] = useState('PENDING'); // PENDING, FINALIZED (APPROVED/REJECTED), PELELANGAN
-    const [reviewModal, setReviewModal] = useState({ isOpen: false, data: null, status: '', reason: '' });
+    const [selectedIds, setSelectedIds] = useState([]);
+    const [reviewModal, setReviewModal] = useState({ isOpen: false, data: null, ids: [], status: '', reason: '' });
     const [addModal, setAddModal] = useState({ isOpen: false, assetId: '', reason: '', method: 'DIMUSNAHKAN', notes: '', disposalDate: new Date().toISOString().split('T')[0] });
     const [assets, setAssets] = useState([]); // Assets from server
     const [assetSearch, setAssetSearch] = useState(''); // Display/Input value
@@ -81,6 +82,7 @@ const DisposalList = () => {
     const fetchDisposals = async () => {
         try {
             setLoading(true);
+            setSelectedIds([]);
             if (activeTab === 'PELELANGAN') {
                 const res = await api.get('/disposals/auctions');
                 setAuctions(res.data);
@@ -139,12 +141,23 @@ const DisposalList = () => {
     const handleReview = async () => {
         try {
             setLoading(true);
-            await api.patch(`/disposals/${reviewModal.data.id}/review`, {
-                status: reviewModal.status,
-                rejectionReason: reviewModal.reason
-            });
-            alert(`Usulan berhasil ${reviewModal.status === 'APPROVED' ? 'disetujui' : 'ditolak'}`);
-            setReviewModal({ isOpen: false, data: null, status: '', reason: '' });
+            const isBulk = Array.isArray(reviewModal.ids) && reviewModal.ids.length > 0;
+            if (isBulk) {
+                const res = await api.patch('/disposals/review/bulk', {
+                    ids: reviewModal.ids,
+                    status: reviewModal.status,
+                    rejectionReason: reviewModal.reason
+                });
+                alert(res.data?.message || `${reviewModal.ids.length} usulan berhasil ${reviewModal.status === 'APPROVED' ? 'disetujui' : 'ditolak'}`);
+                setSelectedIds([]);
+            } else {
+                await api.patch(`/disposals/${reviewModal.data.id}/review`, {
+                    status: reviewModal.status,
+                    rejectionReason: reviewModal.reason
+                });
+                alert(`Usulan berhasil ${reviewModal.status === 'APPROVED' ? 'disetujui' : 'ditolak'}`);
+            }
+            setReviewModal({ isOpen: false, data: null, ids: [], status: '', reason: '' });
             fetchDisposals();
         } catch (error) {
             alert('Gagal memproses usulan: ' + (error.response?.data?.error || error.message));
@@ -155,8 +168,27 @@ const DisposalList = () => {
 
     const filteredDisposals = Array.isArray(disposals) ? disposals.filter(d =>
         d.asset?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        d.asset?.code?.toLowerCase().includes(searchTerm.toLowerCase())
+        d.asset?.code?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        d.asset?.unit?.name?.toLowerCase().includes(searchTerm.toLowerCase())
     ) : [];
+
+    const allVisibleSelected = filteredDisposals.length > 0 && filteredDisposals.every(d => selectedIds.includes(d.id));
+
+    const handleToggleSelect = (id) => {
+        setSelectedIds(prev => (prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]));
+    };
+
+    const handleSelectAll = (e) => {
+        const visibleIds = filteredDisposals.map(d => d.id);
+        if (e.target.checked) {
+            setSelectedIds(prev => [...new Set([...prev, ...visibleIds])]);
+        } else {
+            const visibleSet = new Set(visibleIds);
+            setSelectedIds(prev => prev.filter(id => !visibleSet.has(id)));
+        }
+    };
+
+    const selectedDisposals = disposals.filter(d => selectedIds.includes(d.id));
 
     const filteredAuctions = Array.isArray(auctions) ? auctions.filter(a =>
         a.asset?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -210,15 +242,45 @@ const DisposalList = () => {
             </div>
 
             <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden">
-                <div className="p-4 border-b border-slate-50 flex items-center gap-3">
-                    <Search className="text-slate-400" size={18} />
-                    <input
-                        type="text"
-                        placeholder="Cari aset..."
-                        className="flex-1 bg-transparent border-none outline-none text-sm"
-                        value={searchTerm}
-                        onChange={(e) => setSearchTerm(e.target.value)}
-                    />
+                <div className="p-4 border-b border-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 flex-1">
+                        <Search className="text-slate-400 shrink-0" size={18} />
+                        <input
+                            type="text"
+                            placeholder="Cari nama, kode, atau unit aset..."
+                            className="flex-1 bg-transparent border-none outline-none text-sm"
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                        />
+                    </div>
+                    {isAdmin && activeTab === 'PENDING' && selectedIds.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 bg-blue-50/70 border border-blue-100 px-3 py-2 rounded-xl animate-in zoom-in-95 duration-200">
+                            <span className="text-xs font-bold text-blue-700 mr-1">
+                                {selectedIds.length} dipilih
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setReviewModal({ isOpen: true, data: null, ids: selectedIds, status: 'APPROVED', reason: '' })}
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-bold shadow-sm transition-colors"
+                            >
+                                <CheckCircle size={14} /> ACC Terpilih ({selectedIds.length})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setReviewModal({ isOpen: true, data: null, ids: selectedIds, status: 'REJECTED', reason: '' })}
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 rounded-lg text-xs font-bold transition-colors"
+                            >
+                                <XCircle size={14} /> Tolak Terpilih
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setSelectedIds([])}
+                                className="px-2.5 py-1.5 text-slate-500 hover:text-slate-700 text-xs font-semibold"
+                            >
+                                Batal
+                            </button>
+                        </div>
+                    )}
                 </div>
 
                 {activeTab === 'PELELANGAN' ? (
@@ -311,6 +373,17 @@ const DisposalList = () => {
                     <table className="w-full text-sm text-left">
                         <thead className="bg-slate-50 text-slate-600 text-xs uppercase font-bold tracking-wider">
                             <tr>
+                                {isAdmin && activeTab === 'PENDING' && (
+                                    <th className="px-4 py-4 w-12 text-center">
+                                        <input
+                                            type="checkbox"
+                                            className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                            checked={allVisibleSelected}
+                                            onChange={handleSelectAll}
+                                            title="Pilih semua usulan yang tampil"
+                                        />
+                                    </th>
+                                )}
                                 <th className="px-6 py-4">Aset</th>
                                 <th className="px-6 py-4">{activeTab === 'PENDING' ? 'Tanggal Usulan' : 'Tanggal Proses'}</th>
                                 <th className="px-6 py-4">Metode & Alasan</th>
@@ -321,13 +394,25 @@ const DisposalList = () => {
                         <tbody className="divide-y divide-slate-50">
                             {loading ? (
                                 <tr>
-                                    <td colSpan="5" className="px-6 py-12 text-center text-slate-400">Memuat data...</td>
+                                    <td colSpan={isAdmin && activeTab === 'PENDING' ? 6 : 4} className="px-6 py-12 text-center text-slate-400">Memuat data...</td>
                                 </tr>
                             ) : filteredDisposals.length > 0 ? filteredDisposals.map(d => (
-                                <tr key={d.id} className="hover:bg-slate-50/50 transition-colors">
+                                <tr key={d.id} className={`hover:bg-slate-50/50 transition-colors ${selectedIds.includes(d.id) ? 'bg-blue-50/40' : ''}`}>
+                                    {isAdmin && activeTab === 'PENDING' && (
+                                        <td className="px-4 py-4 text-center">
+                                            <input
+                                                type="checkbox"
+                                                className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                                checked={selectedIds.includes(d.id)}
+                                                onChange={() => handleToggleSelect(d.id)}
+                                            />
+                                        </td>
+                                    )}
                                     <td className="px-6 py-4">
                                         <div className="font-semibold text-slate-800">{d.asset?.name}</div>
-                                        <div className="text-[10px] text-slate-400 font-mono italic">{d.asset?.code}</div>
+                                        <div className="text-[10px] text-slate-400 font-mono italic">
+                                            {d.asset?.code}{d.asset?.unit?.name ? ` • ${d.asset.unit.name}` : ''}
+                                        </div>
                                     </td>
                                     <td className="px-6 py-4 whitespace-nowrap">
                                         <div className="flex items-center gap-2 text-slate-600">
@@ -376,14 +461,14 @@ const DisposalList = () => {
                                         <td className="px-6 py-4 text-center">
                                             <div className="flex justify-center gap-2">
                                                 <button
-                                                    onClick={() => setReviewModal({ isOpen: true, data: d, status: 'APPROVED', reason: '' })}
+                                                    onClick={() => setReviewModal({ isOpen: true, data: d, ids: [], status: 'APPROVED', reason: '' })}
                                                     className="p-1.5 bg-green-50 text-green-600 rounded-lg hover:bg-green-100 transition-colors"
                                                     title="Setujui"
                                                 >
                                                     <CheckCircle size={18} />
                                                 </button>
                                                 <button
-                                                    onClick={() => setReviewModal({ isOpen: true, data: d, status: 'REJECTED', reason: '' })}
+                                                    onClick={() => setReviewModal({ isOpen: true, data: d, ids: [], status: 'REJECTED', reason: '' })}
                                                     className="p-1.5 bg-red-50 text-red-600 rounded-lg hover:bg-red-100 transition-colors"
                                                     title="Tolak"
                                                 >
@@ -395,7 +480,7 @@ const DisposalList = () => {
                                 </tr>
                             )) : (
                                 <tr>
-                                    <td colSpan="5" className="px-6 py-12 text-center text-slate-400">
+                                    <td colSpan={isAdmin && activeTab === 'PENDING' ? 6 : 4} className="px-6 py-12 text-center text-slate-400">
                                         <div className="flex flex-col items-center gap-2 opacity-60">
                                             <AlertCircle size={32} />
                                             <p className="font-medium">Tidak ada data ditemukan</p>
@@ -530,11 +615,37 @@ const DisposalList = () => {
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
                     <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 animate-in zoom-in-95 duration-200">
                         <h3 className="text-xl font-bold text-slate-800 mb-2">
-                            {reviewModal.status === 'APPROVED' ? 'Setujui Usulan' : 'Tolak Usulan'}
+                            {reviewModal.ids?.length > 0
+                                ? (reviewModal.status === 'APPROVED' ? 'ACC Massal Penghapusan' : 'Tolak Massal Usulan')
+                                : (reviewModal.status === 'APPROVED' ? 'Setujui Usulan' : 'Tolak Usulan')}
                         </h3>
-                        <p className="text-sm text-slate-500 mb-6">
-                            Anda akan {reviewModal.status === 'APPROVED' ? 'menyetujui' : 'menolak'} penghapusan aset <strong>{reviewModal.data.asset.name}</strong>.
+                        <p className="text-sm text-slate-500 mb-4">
+                            {reviewModal.ids?.length > 0 ? (
+                                <>
+                                    Anda akan {reviewModal.status === 'APPROVED' ? 'menyetujui' : 'menolak'}{' '}
+                                    <strong>{reviewModal.ids.length} usulan penghapusan aset</strong> terpilih sekaligus.
+                                </>
+                            ) : (
+                                <>
+                                    Anda akan {reviewModal.status === 'APPROVED' ? 'menyetujui' : 'menolak'} penghapusan aset <strong>{reviewModal.data?.asset?.name}</strong>.
+                                </>
+                            )}
                         </p>
+
+                        {reviewModal.ids?.length > 0 && selectedDisposals.length > 0 && (
+                            <div className="max-h-36 overflow-y-auto bg-slate-50 border border-slate-100 rounded-xl p-3 mb-4 space-y-1.5">
+                                {selectedDisposals.map((item, idx) => (
+                                    <div key={item.id} className="text-xs text-slate-700 flex items-center justify-between gap-2">
+                                        <span className="font-medium truncate">
+                                            {idx + 1}. {item.asset?.name}
+                                        </span>
+                                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                            {item.asset?.code}
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
 
                         {reviewModal.status === 'REJECTED' && (
                             <div className="space-y-2 mb-6">
@@ -549,9 +660,9 @@ const DisposalList = () => {
                             </div>
                         )}
 
-                        <div className="flex justify-end gap-3">
+                        <div className="flex justify-end gap-3 mt-6">
                             <button
-                                onClick={() => setReviewModal({ isOpen: false, data: null, status: '', reason: '' })}
+                                onClick={() => setReviewModal({ isOpen: false, data: null, ids: [], status: '', reason: '' })}
                                 className="px-5 py-2.5 text-slate-600 hover:bg-slate-100 rounded-xl font-semibold transition-colors"
                             >
                                 Batal
@@ -561,7 +672,11 @@ const DisposalList = () => {
                                 disabled={loading || (reviewModal.status === 'REJECTED' && !reviewModal.reason)}
                                 className={`px-5 py-2.5 text-white rounded-xl font-bold shadow-lg transition-all active:scale-95 disabled:opacity-50 ${reviewModal.status === 'APPROVED' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'}`}
                             >
-                                {loading ? 'Memproses...' : (reviewModal.status === 'APPROVED' ? 'Ya, Setujui' : 'Ya, Tolak')}
+                                {loading
+                                    ? 'Memproses...'
+                                    : reviewModal.ids?.length > 0
+                                        ? (reviewModal.status === 'APPROVED' ? `Ya, ACC ${reviewModal.ids.length} Aset` : `Ya, Tolak ${reviewModal.ids.length} Usulan`)
+                                        : (reviewModal.status === 'APPROVED' ? 'Ya, Setujui' : 'Ya, Tolak')}
                             </button>
                         </div>
                     </div>

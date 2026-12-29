@@ -30,6 +30,7 @@ const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 const { runDailyOfficeRoutine, getOrCreateConfig } = require('../services/aiOfficeService');
+const { isWeekend } = require('./holidayHelper');
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -75,6 +76,7 @@ const initScheduler = () => {
         const day = now.getDay(); // 0 = Sunday, 1 = Monday, ..., 5 = Friday, 6 = Saturday
         const hour = now.getHours();
         const minute = now.getMinutes();
+        const isWeekendDay = isWeekend(now); // Nonaktifkan notifikasi rutin pada hari Sabtu (6) & Ahad (0) WIB
 
         // Di mode local storage (offline localhost), lewati background scheduler DB
         if (process.env.USE_LOCAL_STORAGE === 'true') {
@@ -124,9 +126,9 @@ const initScheduler = () => {
         }
 
         // ----------------------------------------------------
-        // 1. DAILY CALENDAR REMINDER (Every Day at 19:00 / 7 PM)
+        // 1. DAILY CALENDAR REMINDER (Senin - Jumat at 10:00 WIB — Nonaktif Sabtu & Ahad)
         // ----------------------------------------------------
-        if (hour === 10 && minute === 0) {
+        if (!isWeekendDay && hour === 10 && minute === 0) {
             console.log('[Scheduler] Executing Daily Calendar Reminder...');
             try {
                 await sendCalendarReminders();
@@ -172,9 +174,9 @@ const initScheduler = () => {
         }
 
         // ----------------------------------------------------
-        // 2d. UNIFORM ORDER SUMMARY (Daily at 07:25 AM to Kepala Bidang Sarana)
+        // 2d. UNIFORM ORDER SUMMARY (Senin - Jumat at 07:25 WIB to Kepala Bidang Sarana)
         // ----------------------------------------------------
-        if (hour === 7 && minute === 25) {
+        if (!isWeekendDay && hour === 7 && minute === 25) {
             console.log('[Scheduler] Executing Daily Uniform Order Summary...');
             try {
                 await sendUniformOrderSummary();
@@ -184,9 +186,9 @@ const initScheduler = () => {
         }
 
         // ----------------------------------------------------
-        // 2e. TECHNICIAN DAILY MAINTENANCE REMINDER (Daily at 07:45 AM / 07:45 WIB)
+        // 2e. TECHNICIAN DAILY MAINTENANCE REMINDER (Senin - Jumat at 07:45 WIB)
         // ----------------------------------------------------
-        if (hour === 7 && minute === 45) {
+        if (!isWeekendDay && hour === 7 && minute === 45) {
             console.log('[Scheduler] Executing Technician Daily Maintenance Notification at 07:45...');
             try {
                 await sendDailyTechnicianMaintenanceNotification();
@@ -196,10 +198,10 @@ const initScheduler = () => {
         }
 
         // ----------------------------------------------------
-        // 2f. WORK PLAN SCHEDULE & STEP REMINDER (Daily at 07:50 AM / 07:50 WIB)
+        // 2f. WORK PLAN SCHEDULE & STEP REMINDER (Senin - Jumat at 07:50 WIB)
         // Pengingat target rencana kerja staf & batas waktu langkah sebelum jam operasional
         // ----------------------------------------------------
-        if (hour === 7 && minute === 50) {
+        if (!isWeekendDay && hour === 7 && minute === 50) {
             console.log('[Scheduler] Executing Work Plan Schedule & Step Reminders at 07:50 WIB...');
             try {
                 await checkPlanDeadlines();
@@ -209,29 +211,37 @@ const initScheduler = () => {
         }
 
         // ----------------------------------------------------
-        // 3. VEHICLE CHECKS (Daily at 09:00 AM)
+        // 3. VEHICLE & ADMIN CHECKS (Senin - Jumat at 09:00 WIB; Operasional Bus tetap aktif setiap hari)
         // ----------------------------------------------------
         if (hour === 9 && minute === 0) {
-            console.log('[Scheduler] Executing Vehicle Maintenance & Tax Checks...');
+            if (!isWeekendDay) {
+                console.log('[Scheduler] Executing Vehicle Maintenance, Tax, Loan & Invoice Checks (Senin - Jumat)...');
+                try {
+                    await checkMaintenanceNotifications();
+                    await checkKmServiceNotifications();
+                    await checkTaxNotifications();
+                    await checkKirNotifications();
+                    await checkOverdueLoans();
+                    await checkUnpaidBusInvoices();
+                    await checkInvoiceDueDates();
+                } catch (err) {
+                    console.error('[Scheduler] Error in Vehicle Checks:', err);
+                }
+            }
+
+            // Cek jadwal bus operasional (konfirmasi H-2 & supir belum ditugaskan) tetap aktif termasuk akhir pekan
             try {
-                await checkMaintenanceNotifications();
-                await checkKmServiceNotifications();
-                await checkTaxNotifications();
-                await checkKirNotifications();
-                await checkOverdueLoans();
                 await checkBusBookingNotifications();
                 await checkUnassignedBusDriverReminders();
-                await checkUnpaidBusInvoices();
-                await checkInvoiceDueDates();
             } catch (err) {
-                console.error('[Scheduler] Error in Vehicle Checks:', err);
+                console.error('[Scheduler] Error in Bus Booking Checks:', err);
             }
         }
 
         // ----------------------------------------------------
-        // 3b. ASSET MAINTENANCE REMINDER (Daily at 08:30 AM)
+        // 3b. ASSET MAINTENANCE REMINDER (Senin - Jumat at 08:30 WIB)
         // ----------------------------------------------------
-        if (hour === 8 && minute === 30) {
+        if (!isWeekendDay && hour === 8 && minute === 30) {
             console.log('[Scheduler] Executing Asset Maintenance Reminders & Unresponded Report Check...');
             try {
                 await checkAssetMaintenanceReminders();
@@ -276,10 +286,10 @@ const initScheduler = () => {
         }
 
         // ----------------------------------------------------
-        // 5. PERIODIC TASKS (Every 3 hours)
-        // 5:00, 8:00, 11:00, 14:00, 17:00, 20:00, 23:00
+        // 5. PERIODIC TASKS (Senin - Jumat, Every 3 hours)
+        // 5:00, 8:00, 11:00, 14:00, 17:00, 20:00, 23:00 — Nonaktif Sabtu & Ahad
         // ----------------------------------------------------
-        if ([5, 8, 11, 14, 17, 20, 23].includes(hour) && minute === 0) {
+        if (!isWeekendDay && [5, 8, 11, 14, 17, 20, 23].includes(hour) && minute === 0) {
             console.log(`[Scheduler] Executing Periodic Jobs at ${hour}:00...`);
             try {
                 await checkAssignmentDeadlines();
