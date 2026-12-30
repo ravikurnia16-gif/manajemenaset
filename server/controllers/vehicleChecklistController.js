@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { sendMessage } = require('../services/whatsappService');
+const { sendToSarprasGroup, notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { createNotification } = require('./notificationController');
 const { sendPushToKabid } = require('../services/pushService');
 
@@ -228,10 +229,11 @@ const auditAllChecklistsUnified = async () => {
             '/kendaraan'
         );
 
-        // 4. Send the same consolidated message to Staff Kendaraan as action alert
+        // 4. Send the same consolidated message to Staff Kendaraan + Sarpras Admin Group once
         for (const s of staffList) {
             if (s.phone) sendMessage(s.phone, msg).catch(e => console.error('[Checklist] WA Staff Error:', e.message));
         }
+        await sendToSarprasGroup(msg);
 
     } catch (err) {
         console.error('[Checklist] Unified Audit Error:', err.message);
@@ -250,10 +252,8 @@ exports.sendWeeklyChecklistReminder = async () => {
         if (vehicles.length === 0) return;
 
         const staff = await getStaffKendaraan();
-        for (const s of staff) {
-            const msg = `🚗 *PENGINGAT CEKLIS MINGGUAN*\n\nAssalamu'alaikum, mengingatkan kepada Staf Kendaraan untuk melakukan pengisian Ceklis Mingguan pada armada wajib minggu ini.\n\nTerdapat ${vehicles.length} kendaraan yang wajib dicek.`;
-            sendMessage(s.phone, msg);
-        }
+        const msg = `🚗 *PENGINGAT CEKLIS MINGGUAN*\n\nAssalamu'alaikum, mengingatkan kepada Staf Kendaraan untuk melakukan pengisian Ceklis Mingguan pada armada wajib minggu ini.\n\nTerdapat ${vehicles.length} kendaraan yang wajib dicek.`;
+        await notifyUsersAndSarprasGroup(staff, msg);
     } catch (err) {
         console.error('[Checklist] Weekly Reminder Error:', err.message);
     }

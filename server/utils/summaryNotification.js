@@ -1,6 +1,6 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-const whatsappService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('./sarprasGroupNotification');
 
 /**
  * Sends a weekly summary of new assets to specific leads.
@@ -39,8 +39,7 @@ const sendWeeklyAssetSummary = async () => {
         });
 
         if (leads.length === 0) {
-            console.warn("[Weekly Summary] Skip: No target users (Kepala Bidang Sarana) found with phone numbers.");
-            return;
+            console.warn("[Weekly Summary] No personal phone found for Kepala Bidang Sarana; delivering to Sarpras group.");
         }
 
         // 4. Prepare Message Header
@@ -73,15 +72,8 @@ const sendWeeklyAssetSummary = async () => {
         message += `_Silakan cek detail lengkap di dashboard aplikasi._\n`;
         message += `_Pesan otomatis dari Sistem Manajemen Aset_`;
 
-        // 6. Send WhatsApp to all leads
-        for (const lead of leads) {
-            try {
-                await whatsappService.sendMessage(lead.phone, message);
-                console.log(`[Weekly Summary] Summary sent to ${lead.name} (${lead.phone})`);
-            } catch (sendError) {
-                console.error(`[Weekly Summary] Failed to send message to ${lead.name}:`, sendError.message);
-            }
-        }
+        // 6. Send WhatsApp to all leads + Sarpras Admin Group
+        await notifyUsersAndSarprasGroup(leads, message);
 
         // 7. Mark as notified based on date range (Optional: if you still want to use notificationSent flag)
         await prisma.asset.updateMany({

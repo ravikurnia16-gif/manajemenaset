@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const waService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { createNotification } = require('./notificationController');
 
 /**
@@ -87,7 +88,7 @@ exports.createDisposal = async (req, res) => {
             console.error('Failed to send in-app notification for disposal:', notifErr);
         }
 
-        // Send WA Notification to Kepala Bidang Sarana
+        // Send WA Notification to Kepala Bidang Sarana + Sarpras Admin Group
         try {
             const leads = await prisma.user.findMany({
                 where: {
@@ -96,27 +97,23 @@ exports.createDisposal = async (req, res) => {
                 }
             });
 
-            if (leads.length > 0) {
-                let waMessage = `*USULAN PENGHAPUSAN BARU*\n\n`;
+            let waMessage = `*USULAN PENGHAPUSAN BARU*\n\n`;
 
-                if (results.processed.length === 1) {
-                    const item = results.processed[0];
-                    waMessage += `Aset: ${item.asset.name}\n` +
-                        `Kode: ${item.asset.code}\n`;
-                } else {
-                    waMessage += `Jumlah Aset: ${results.processed.length} Item\n` +
-                        `Daftar: ${results.processed.slice(0, 5).map(p => p.asset.name).join(', ')}${results.processed.length > 5 ? '...' : ''}\n`;
-                }
-
-                waMessage += `Alasan: ${reason}\n` +
-                    `Metode: ${method || '-'}\n` +
-                    `Diajukan oleh: ${results.processed[0].proposedBy.name || results.processed[0].proposedBy.username}\n\n` +
-                    `_Mohon segera tinjau di dashboard Sistem Manajemen Aset._`;
-
-                for (const lead of leads) {
-                    await waService.sendMessage(lead.phone, waMessage);
-                }
+            if (results.processed.length === 1) {
+                const item = results.processed[0];
+                waMessage += `Aset: ${item.asset.name}\n` +
+                    `Kode: ${item.asset.code}\n`;
+            } else {
+                waMessage += `Jumlah Aset: ${results.processed.length} Item\n` +
+                    `Daftar: ${results.processed.slice(0, 5).map(p => p.asset.name).join(', ')}${results.processed.length > 5 ? '...' : ''}\n`;
             }
+
+            waMessage += `Alasan: ${reason}\n` +
+                `Metode: ${method || '-'}\n` +
+                `Diajukan oleh: ${results.processed[0].proposedBy.name || results.processed[0].proposedBy.username}\n\n` +
+                `_Mohon segera tinjau di dashboard Sistem Manajemen Aset._`;
+
+            await notifyUsersAndSarprasGroup(leads, waMessage);
         } catch (waError) {
             console.error('[WA Error] Failed to send notification for disposal proposal:', waError.message);
         }

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Car, Camera, Save, MapPin, Fuel, Gauge, Palette, Calendar, User, Search } from 'lucide-react';
+import { ArrowLeft, Car, Camera, Save, MapPin, Fuel, Zap, Gauge, Palette, Calendar, User, Search } from 'lucide-react';
 import api from '../../lib/axios';
 import { getMediaUrl, compressImage } from '../../lib/media';
 import {
@@ -9,6 +9,7 @@ import {
     getOdometerMax,
     sanitizeOdometerInput
 } from '../../utils/odometerUtils';
+import { VEHICLE_FUEL_OPTIONS, isElectricVehicle } from '../../utils/vehicleEnergyUtils';
 
 const VehicleForm = () => {
     const { id } = useParams();
@@ -66,6 +67,7 @@ const VehicleForm = () => {
             };
             setForm({
                 ...data,
+                fuelType: data.fuelType || 'Pertalite',
                 odometerDigits: resolveOdometerDigits(data),
                 taxDueDate: formatDate(data.taxDueDate),
                 stnkDueDate: formatDate(data.stnkDueDate),
@@ -345,19 +347,25 @@ const VehicleForm = () => {
                         </div>
                         <div>
                             <label className="flex items-center gap-2 text-xs font-bold text-slate-500 uppercase mb-2">
-                                <Fuel size={14} className="text-orange-500" /> Bahan Bakar
+                                {isElectricVehicle(form)
+                                    ? <Zap size={14} className="text-emerald-500" />
+                                    : <Fuel size={14} className="text-orange-500" />}
+                                Bahan Bakar / Sumber Daya
                             </label>
                             <select
-                                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-700"
+                                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-700 font-semibold"
                                 value={form.fuelType}
                                 onChange={e => setForm({ ...form, fuelType: e.target.value })}
                             >
-                                <option value="Pertalite">Pertalite</option>
-                                <option value="Pertamax">Pertamax</option>
-                                <option value="Solar">Solar</option>
-                                <option value="Dexlite">Dexlite</option>
-                                <option value="Listrik">Listrik</option>
+                                {VEHICLE_FUEL_OPTIONS.map(opt => (
+                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                ))}
                             </select>
+                            {isElectricVehicle(form) && (
+                                <p className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-1.5 font-medium">
+                                    ⚡ Kendaraan Listrik: saat End Trip pengguna akan mengisi persentase Kondisi Daya Kendaraan (0%–100%), bukan pengisian BBM.
+                                </p>
+                            )}
                         </div>
                         <div>
                             <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Kapasitas (Kursi)</label>

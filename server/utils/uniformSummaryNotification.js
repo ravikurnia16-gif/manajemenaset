@@ -1,6 +1,6 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-const whatsappService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('./sarprasGroupNotification');
 
 /**
  * Sends a daily summary of Uniform Orders (Sales/SPMB/Warid) to Kepala Bidang Sarana.
@@ -19,8 +19,7 @@ const sendUniformOrderSummary = async () => {
         });
 
         if (leads.length === 0) {
-            console.warn("[Uniform Summary] Skip: No target users (Kepala Bidang Sarana) found with phone numbers.");
-            return;
+            console.warn("[Uniform Summary] No personal phone found for Kepala Bidang Sarana; delivering to Sarpras group.");
         }
 
         const now = new Date();
@@ -136,15 +135,8 @@ const sendUniformOrderSummary = async () => {
 
         msg += `_Pesan otomatis harian Sistem Manajemen Aset & Sarpras Yayasan Dar el-Iman_`;
 
-        // Send WhatsApp to all target leads
-        for (const lead of leads) {
-            try {
-                await whatsappService.sendMessage(lead.phone, msg);
-                console.log(`[Uniform Summary] Daily summary sent to ${lead.name} (${lead.phone})`);
-            } catch (sendError) {
-                console.error(`[Uniform Summary] Failed to send message to ${lead.name}:`, sendError.message);
-            }
-        }
+        // Send WhatsApp to all target leads + Sarpras Admin Group
+        await notifyUsersAndSarprasGroup(leads, msg);
 
         console.log(`[Uniform Summary] Task completed successfully.`);
 

@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { deleteFile, uploadFile } = require('../services/minioService');
 const whatsappService = require('../services/whatsappService');
+const { sendToSarprasGroup, notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { createNotification } = require('./notificationController');
 const { sendPushToUser } = require('../services/pushService');
 const { generateDocumentNumber } = require('../services/documentNumberingService');
@@ -877,26 +878,18 @@ exports.createProcurement = async (req, res) => {
                         }
                     });
 
-                    if (admins.length > 0) {
-                        const msgAdm = `Bismillah.\n*Info Request Pengadaan (Resmi)* 📦\n\n` +
-                            `Ada permohonan pengadaan baru (Telah Disetujui Kepala Unit):\n` +
-                            `📄 *No. Surat* : ${letterNumber}\n` +
-                            `👤 *Pemohon* : ${submitter.name || submitter.username}\n` +
-                            `🏢 *Unit* : ${submitter.unit?.name || '-'}\n` +
-                            (headUnitName ? `✍️ *Kepala Unit* : ${headUnitName}\n` : '') +
-                            noteMsgText + `\n` +
-                            `*Rincian Barang:*\n` +
-                            `${itemList}\n\n` +
-                            `Mohon segera diproses.`;
+                    const msgAdm = `Bismillah.\n*Info Request Pengadaan (Resmi)* 📦\n\n` +
+                        `Ada permohonan pengadaan baru (Telah Disetujui Kepala Unit):\n` +
+                        `📄 *No. Surat* : ${letterNumber}\n` +
+                        `👤 *Pemohon* : ${submitter.name || submitter.username}\n` +
+                        `🏢 *Unit* : ${submitter.unit?.name || '-'}\n` +
+                        (headUnitName ? `✍️ *Kepala Unit* : ${headUnitName}\n` : '') +
+                        noteMsgText + `\n` +
+                        `*Rincian Barang:*\n` +
+                        `${itemList}\n\n` +
+                        `Mohon segera diproses.`;
 
-                        for (const admin of admins) {
-                            try {
-                                await whatsappService.sendMessage(admin.phone, msgAdm);
-                            } catch (e) {
-                                console.error(`Failed sending to ${admin.username}:`, e);
-                            }
-                        }
-                    }
+                    await notifyUsersAndSarprasGroup(admins, msgAdm);
                 }
             } catch (err) {
                 console.error("WA Notification Error:", err);
@@ -1018,25 +1011,16 @@ exports.importProcurement = async (req, res) => {
                     }
                 });
 
-                if (admins.length > 0) {
-                    const msgAdm = `Bismillah.\n*[IMPORT REQUEST PENGADAAN]* 📥\n\n` +
-                        `Ada ${results.length} pesanan baru di-import dari Excel oleh:\n` +
-                        `\u{1F464} *Nama Lengkap* : ${submitter.name || submitter.username}\n` +
-                        `\u{1F194} *NIY* : ${submitter.username || '-'}\n` +
-                        `\u{1F3E2} *Unit* : ${submitter.unit?.name || '-'}\n\n` +
-                        `*Rincian Permintaan:*\n` +
-                        `${itemList}\n\n` +
-                        `Mohon segera di proses.`;
+                const msgAdm = `Bismillah.\n*[IMPORT REQUEST PENGADAAN]* 📥\n\n` +
+                    `Ada ${results.length} pesanan baru di-import dari Excel oleh:\n` +
+                    `\u{1F464} *Nama Lengkap* : ${submitter.name || submitter.username}\n` +
+                    `\u{1F194} *NIY* : ${submitter.username || '-'}\n` +
+                    `\u{1F3E2} *Unit* : ${submitter.unit?.name || '-'}\n\n` +
+                    `*Rincian Permintaan:*\n` +
+                    `${itemList}\n\n` +
+                    `Mohon segera di proses.`;
 
-                    // The global queue handles staggering (30-60s)
-                    for (const admin of admins) {
-                        try {
-                            await whatsappService.sendMessage(admin.phone, msgAdm);
-                        } catch (e) {
-                            console.error(`[WA] Failed sending to ${admin.username}:`, e);
-                        }
-                    }
-                }
+                await notifyUsersAndSarprasGroup(admins, msgAdm);
             } catch (err) {
                 console.error("WA Import Notification Error:", err);
             }
@@ -2305,17 +2289,19 @@ exports.addProgress = async (req, res) => {
                         });
                     }
 
+                    const adminReplyWaMsg = `Bismillah.\n💬 *PESAN BARU (PENGADAAN)*\n\n` +
+                        `Pemohon *${senderName}* membalas pada pengadaan *${procurement.code}*:\n` +
+                        `"${message}"\n\n` +
+                        `Cek selengkapnya: ${procurementUrl}`;
+
                     for (const admin of notifRecipients) {
                         if (mentionedUserIds.includes(admin.id)) continue;
                         await createNotification(admin.id, 'Pesan Baru Pengadaan', notifMsg, 'INFO', `/procurements/${id}`);
                         if (admin.phone) {
-                            const waMsg = `Bismillah.\n💬 *PESAN BARU (PENGADAAN)*\n\n` +
-                                `Pemohon *${senderName}* membalas pada pengadaan *${procurement.code}*:\n` +
-                                `"${message}"\n\n` +
-                                `Cek selengkapnya: ${procurementUrl}`;
-                            whatsappService.sendMessage(admin.phone, waMsg).catch(e => console.error(e));
+                            whatsappService.sendMessage(admin.phone, adminReplyWaMsg).catch(e => console.error(e));
                         }
                     }
+                    sendToSarprasGroup(adminReplyWaMsg).catch(() => {});
 
                     const assigneeIds = [...new Set(procurement.items.map(it => it.assignedToId).filter(id => id))];
                     for (const assigneeId of assigneeIds) {
@@ -2527,26 +2513,18 @@ exports.processHeadUnitApproval = async (req, res) => {
                     }
                 });
 
-                if (admins.length > 0) {
-                    const msgAdm = `Bismillah.\n*Info Permohonan Pengadaan Baru (Disetujui Kepala Unit)* ✅\n\n` +
-                        `Pengajuan telah ditandatangani oleh Kepala Unit *${headUnitName || commonLetterData?.headUnitName || 'Kepala Unit'}*:\n` +
-                        `📄 *No. Surat* : ${commonLetterData?.letterNumber || '-'}\n` +
-                        `👤 *Pemohon* : ${submitterName}\n` +
-                        `🏢 *Unit* : ${unitName}\n` +
-                        `📋 *Perihal* : ${commonLetterData?.title || 'Pengadaan Barang'}\n\n` +
-                        `*Rincian Barang:*\n` +
-                        `${itemsList}\n\n` +
-                        `🔗 Detail: ${clientUrl}/procurements/${firstProc?.id || ''}\n\n` +
-                        `Mohon segera diproses oleh Bagian Sarpras. Syukron.`;
+                const msgAdm = `Bismillah.\n*Info Permohonan Pengadaan Baru (Disetujui Kepala Unit)* ✅\n\n` +
+                    `Pengajuan telah ditandatangani oleh Kepala Unit *${headUnitName || commonLetterData?.headUnitName || 'Kepala Unit'}*:\n` +
+                    `📄 *No. Surat* : ${commonLetterData?.letterNumber || '-'}\n` +
+                    `👤 *Pemohon* : ${submitterName}\n` +
+                    `🏢 *Unit* : ${unitName}\n` +
+                    `📋 *Perihal* : ${commonLetterData?.title || 'Pengadaan Barang'}\n\n` +
+                    `*Rincian Barang:*\n` +
+                    `${itemsList}\n\n` +
+                    `🔗 Detail: ${clientUrl}/procurements/${firstProc?.id || ''}\n\n` +
+                    `Mohon segera diproses oleh Bagian Sarpras. Syukron.`;
 
-                    for (const admin of admins) {
-                        try {
-                            await whatsappService.sendMessage(admin.phone, msgAdm);
-                        } catch (e) {
-                            console.error(`Failed sending to admin ${admin.username}:`, e);
-                        }
-                    }
-                }
+                await notifyUsersAndSarprasGroup(admins, msgAdm);
             } catch (err) {
                 console.error('Error sending WA after head unit approval:', err);
             }

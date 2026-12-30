@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Car, Plus, Search, MapPin, Fuel, Gauge, Trash2, Edit, Calendar, FileText, Wrench } from 'lucide-react';
+import { Car, Plus, Search, MapPin, Fuel, Zap, Gauge, Trash2, Edit, Calendar, FileText, Wrench } from 'lucide-react';
 import api from '../../lib/axios';
 import { getMediaUrl } from '../../lib/media';
+import { isElectricVehicle, getEnergyConditionMeta } from '../../utils/vehicleEnergyUtils';
 
 const VehicleList = () => {
     const navigate = useNavigate();
@@ -142,8 +143,19 @@ const VehicleList = () => {
                                         <span>{v.brand} {v.model}</span>
                                     </div>
                                     <div className="flex items-center gap-2 text-slate-600 text-xs">
-                                        <Fuel size={14} className="text-orange-500" />
+                                        {isElectricVehicle(v)
+                                            ? <Zap size={14} className="text-emerald-500 shrink-0" />
+                                            : <Fuel size={14} className="text-orange-500 shrink-0" />}
                                         <span>{v.fuelType || '-'}</span>
+                                        {(() => {
+                                            const meta = getEnergyConditionMeta(v.lastFuelCondition, v);
+                                            if (!meta || !meta.isElectric) return null;
+                                            return (
+                                                <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-black ${meta.badgeClass}`}>
+                                                    {meta.label}
+                                                </span>
+                                            );
+                                        })()}
                                     </div>
                                     <div className="flex items-center gap-2 text-slate-600 text-xs text-nowrap">
                                         <Gauge size={14} className="text-green-500" />

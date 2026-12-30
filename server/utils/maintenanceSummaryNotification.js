@@ -1,6 +1,6 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-const whatsappService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('./sarprasGroupNotification');
 
 /**
  * Sends a summary of maintenance conditions to specific leads.
@@ -19,8 +19,7 @@ const sendMaintenanceConditionSummary = async () => {
         });
 
         if (leads.length === 0) {
-            console.warn("[Maintenance Summary] Skip: No target users (Kepala Bidang Sarana) found with phone numbers.");
-            return;
+            console.warn("[Maintenance Summary] No personal phone found for Kepala Bidang Sarana; delivering to Sarpras group.");
         }
 
         // Fetch ongoing maintenance records
@@ -108,15 +107,8 @@ const sendMaintenanceConditionSummary = async () => {
         msg += `Mohon pantauannya agar target waktu perbaikan tetap terjaga.\n`;
         msg += `_Pesan otomatis dari Sistem Manajemen Aset_`;
 
-        // Send WhatsApp to all leads
-        for (const lead of leads) {
-            try {
-                await whatsappService.sendMessage(lead.phone, msg);
-                console.log(`[Maintenance Summary] Summary sent to ${lead.name} (${lead.phone})`);
-            } catch (sendError) {
-                console.error(`[Maintenance Summary] Failed to send message to ${lead.name}:`, sendError.message);
-            }
-        }
+        // Send WhatsApp to all leads + Sarpras Admin Group
+        await notifyUsersAndSarprasGroup(leads, msg);
 
         console.log(`[Maintenance Summary] Task completed.`);
 

@@ -6,6 +6,7 @@ const { uploadFile, deleteFile } = require('../services/minioService');
 const { createNotification } = require('./notificationController');
 const { sendPushToUser } = require('../services/pushService');
 const whatsappService = require('../services/whatsappService');
+const { sendToSarprasGroup } = require('../utils/sarprasGroupNotification');
 const {
     syncInvItemToVendorProduct,
     removeVendorProductForInvItem,
@@ -937,6 +938,8 @@ const notifyStaffGudangNewOrder = async (order, items = [], requesterUser = null
         const staffTitle = `Pesanan Baru: ${order.code}`;
         const staffMessage = `Pesanan baru masuk dari ${order.requesterName} (${order.requesterUnit || 'Umum'}) sebanyak ${itemCount} jenis barang.`;
 
+        const waMsg = `📦 *PESANAN BARANG GUDANG & LOGISTIK BARU*\n\nKode: *${order.code}*\nPemohon: *${order.requesterName}*\nUnit: *${order.requesterUnit || 'Umum'}*\nJumlah Barang: *${itemCount} macam*\nTanggal: ${new Date(order.date || Date.now()).toLocaleDateString('id-ID')}\n\n*Rincian Barang:*\n${itemsSummary || `${itemCount} macam barang`}\n\nSilakan buka sistem Manajemen Aset untuk menindaklanjuti:\n${process.env.CLIENT_URL || 'https://sarpras.dareliman.or.id'}/inventory/pesanan`;
+
         for (const staff of staffUsers) {
             // In-app notification
             createNotification(staff.id, staffTitle, staffMessage, 'INFO', link).catch(err =>
@@ -948,12 +951,12 @@ const notifyStaffGudangNewOrder = async (order, items = [], requesterUser = null
             );
             // WhatsApp message
             if (staff.phone) {
-                const waMsg = `📦 *PESANAN BARANG GUDANG & LOGISTIK BARU*\n\nKode: *${order.code}*\nPemohon: *${order.requesterName}*\nUnit: *${order.requesterUnit || 'Umum'}*\nJumlah Barang: *${itemCount} macam*\nTanggal: ${new Date(order.date || Date.now()).toLocaleDateString('id-ID')}\n\n*Rincian Barang:*\n${itemsSummary || `${itemCount} macam barang`}\n\nSilakan buka sistem Manajemen Aset untuk menindaklanjuti:\n${process.env.CLIENT_URL || 'https://sarpras.dareliman.or.id'}/inventory/pesanan`;
                 whatsappService.sendMessage(staff.phone, waMsg).catch(err =>
                     console.warn(`[Inventory WA] Gagal WA ke staff ${staff.phone}:`, err.message)
                 );
             }
         }
+        sendToSarprasGroup(waMsg).catch(() => {});
 
         // Konfirmasi notifikasi kepada user pemohon
         if (order.createdById) {

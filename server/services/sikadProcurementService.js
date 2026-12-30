@@ -1,5 +1,6 @@
 const { PrismaClient } = require('@prisma/client');
 const { sendMessage } = require('./whatsappService');
+const { notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 
 const prisma = new PrismaClient();
 
@@ -84,10 +85,8 @@ async function notifySarprasTeam(message) {
             },
             select: { phone: true }
         });
-        const uniquePhones = [...new Set(targets.map((t) => t.phone).filter(Boolean))];
-        for (const phone of uniquePhones.slice(0, 5)) {
-            sendMessage(phone, message).catch(() => {});
-        }
+        const uniquePhones = [...new Set(targets.map((t) => t.phone).filter(Boolean))].slice(0, 5);
+        await notifyUsersAndSarprasGroup(uniquePhones, message);
     } catch (err) {
         console.warn('[SikadProcurement] WA notify sarpras skipped:', err.message);
     }

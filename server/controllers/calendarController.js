@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const whatsappService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 
 // ====== HELPERS ======
 
@@ -549,12 +550,7 @@ const sendWeeklyCalendarSummary = async () => {
             }
         });
 
-        if (leads.length === 0) {
-            console.error('[Weekly Summary] ERROR: No Kepala Bidang Sarana found with phone number.');
-            return;
-        }
-
-        console.log(`[Weekly Summary] Found ${leads.length} recipients.`);
+        console.log(`[Weekly Summary] Found ${leads.length} personal lead recipients (+ Sarpras group).`);
 
         // 1. Calculate this week's range (Monday - Sunday)
         const today = new Date();
@@ -602,10 +598,7 @@ const sendWeeklyCalendarSummary = async () => {
         if (allWeekly.length === 0) {
             console.log('[Weekly Summary] No events for this week. Sending empty report.');
             const emptyMsg = `Bismillah.\n📅 *LAPORAN KEGIATAN PEKAN INI*\nPeriode: ${monday.toLocaleDateString('id-ID')} - ${sunday.toLocaleDateString('id-ID')}\n\n*Tidak ada agenda kegiatan yang tercatat untuk pekan ini.*\n\nTerima kasih.`;
-            for (const lead of leads) {
-                await whatsappService.sendMessage(lead.phone, emptyMsg);
-                console.log(`[Weekly Summary] Empty report sent to ${lead.name}`);
-            }
+            await notifyUsersAndSarprasGroup(leads, emptyMsg);
             return;
         }
 
@@ -629,10 +622,8 @@ const sendWeeklyCalendarSummary = async () => {
 
         msg += `Terima kasih.`;
 
-        for (const lead of leads) {
-            await whatsappService.sendMessage(lead.phone, msg);
-            console.log(`[Weekly Summary] SUCCESS: Message sent to ${lead.name}`);
-        }
+        await notifyUsersAndSarprasGroup(leads, msg);
+        console.log('[Weekly Summary] SUCCESS: Weekly calendar summary sent.');
     } catch (error) {
         console.error('[Weekly Summary] CRITICAL ERROR:', error);
         if (error.stack) console.error(error.stack);

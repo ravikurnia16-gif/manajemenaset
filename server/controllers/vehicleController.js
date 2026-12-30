@@ -269,6 +269,7 @@ exports.updateVehicle = async (req, res) => {
  * Dikirim ke Staff Gudang dan Logistik pada H-25, H-20, H-15, H-10, H-7, H-5, H-3, H-2, H-1
  */
 const { sendMessage } = require('../services/whatsappService');
+const { sendToSarprasGroup } = require('../utils/sarprasGroupNotification');
 
 const REMINDER_DAYS = [25, 20, 15, 10, 7, 5, 3, 2, 1];
 
@@ -299,8 +300,7 @@ exports.checkTaxNotifications = async () => {
         });
 
         if (recipients.length === 0) {
-            console.log('No Staff Gudang dan Logistik found for tax notification.');
-            return;
+            console.log('No Staff Gudang dan Logistik found for tax notification (group will still be notified).');
         }
 
         for (const vehicle of vehicles) {
@@ -347,6 +347,7 @@ exports.checkTaxNotifications = async () => {
                         }
                     }, cumulativeDelay);
                 }
+                sendToSarprasGroup(message).catch(() => {});
             }
         }
     } catch (error) {
@@ -380,8 +381,7 @@ exports.checkKirNotifications = async () => {
         });
 
         if (recipients.length === 0) {
-            console.log('No Staff Gudang dan Logistik found for KIR notification.');
-            return;
+            console.log('No Staff Gudang dan Logistik found for KIR notification (group will still be notified).');
         }
 
         for (const vehicle of vehicles) {
@@ -410,6 +410,7 @@ exports.checkKirNotifications = async () => {
                         }
                     }, cumulativeDelay);
                 }
+                sendToSarprasGroup(message).catch(() => {});
             }
         }
     } catch (error) {

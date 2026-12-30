@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { sendMessage } = require('../services/whatsappService');
+const { sendToSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { createNotification } = require('./notificationController');
 
 /**
@@ -101,8 +102,6 @@ exports.requestMutation = async (req, res) => {
                     }
                 });
 
-                if (recipients.length === 0) return;
-
                 const assetNames = processedMovements.map(m => m.asset.name).join(', ');
                 const displayNames = processedMovements.length > 3
                     ? `${processedMovements[0].asset.name} dan ${processedMovements.length - 1} aset lainnya`
@@ -115,6 +114,10 @@ exports.requestMutation = async (req, res) => {
                     `📝 *Alasan*: ${reason || '-'}\n` +
                     `👤 *Oleh*: ${processedMovements[0].requester.username}\n\n` +
                     `Mohon segera tinjau di dashboard untuk persetujuan.`;
+
+                await sendToSarprasGroup(message);
+
+                if (recipients.length === 0) return;
 
                 let cumulativeDelay = 0;
                 for (const user of recipients) {

@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { sendMessage } = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const xlsx = require('xlsx');
 const ExcelJS = require('exceljs');
 
@@ -3337,26 +3338,16 @@ exports.confirmIndentPublic = async (req, res) => {
                     }
                 });
 
-                if (staffList.length > 0) {
-                    let msg = `*KONFIRMASI BARANG KOSONG*\n\nHalo Tim Gudang & Logistik,\nAda konfirmasi terbaru dari wali murid terkait barang seragam yang *Tidak Tersedia*:\n\n*No Invoice:* ${updatedSale.code}\n*Nama Pemesan:* ${updatedSale.customerName || updatedSale.studentName || '-'}\n\n*Keputusan Wali Murid:*\n`;
+                let msg = `*KONFIRMASI BARANG KOSONG*\n\nHalo Tim Gudang & Logistik,\nAda konfirmasi terbaru dari wali murid terkait barang seragam yang *Tidak Tersedia*:\n\n*No Invoice:* ${updatedSale.code}\n*Nama Pemesan:* ${updatedSale.customerName || updatedSale.studentName || '-'}\n\n*Keputusan Wali Murid:*\n`;
 
-                    for (const change of actualChanges) {
-                        const icon = change.action === 'INDENT' ? '⏳' : '🚫';
-                        msg += `- ${change.itemName} (${change.size}) x${change.qty} pcs ➡️ ${icon} *${change.action}*\n`;
-                    }
-
-                    msg += `\nSilakan kelola pesanan ini di Dashboard Admin:\nhttps://sarpras.dareliman.or.id/uniform-sales`;
-
-                    for (const staff of staffList) {
-                        if (staff.phone) {
-                            try {
-                                sendMessage(staff.phone, msg);
-                            } catch (e) {
-                                console.error('Gagal kirim WA ke Staff Gudang:', staff.phone, e);
-                            }
-                        }
-                    }
+                for (const change of actualChanges) {
+                    const icon = change.action === 'INDENT' ? '⏳' : '🚫';
+                    msg += `- ${change.itemName} (${change.size}) x${change.qty} pcs ➡️ ${icon} *${change.action}*\n`;
                 }
+
+                msg += `\nSilakan kelola pesanan ini di Dashboard Admin:\nhttps://sarpras.dareliman.or.id/uniform-sales`;
+
+                await notifyUsersAndSarprasGroup(staffList, msg);
             }
         } catch (waErr) {
             console.error('Error saat kirim WA ke Staff Gudang:', waErr);
@@ -3629,25 +3620,13 @@ exports.createSale = async (req, res) => {
                 }
             });
 
-            if (staffUsers.length > 0) {
-                let itemsString = '';
-                if (result.items && result.items.length > 0) {
-                    itemsString = result.items.map(i => `- ${i.itemName} (${i.size || '-'}): ${i.qty} pcs`).join('\n');
-                }
-                const staffMsg = `🔔 *INFO PESANAN SERAGAM BARU*\n\nDari: ${result.customerName || result.studentName || '-'}\nNo. HP: ${result.customerPhone || '-'}\nKode: ${result.code}\n\n*Rincian Pesanan:*\n${itemsString}\n\nTotal Tagihan: Rp${result.totalAmount.toLocaleString('id-ID')}\n\nSilakan cek aplikasi untuk detailnya.`;
-
-                for (const staff of staffUsers) {
-                    if (staff.phone) {
-                        try {
-                            sendMessage(staff.phone, staffMsg);
-                        } catch (e) {
-                            console.error(`Gagal kirim WA ke Staff Gudang (${staff.phone}):`, e);
-                        }
-                    }
-                }
-            } else {
-                console.log('Tidak ada user Staff Gudang dan Logistik untuk notifikasi pesanan baru.');
+            let itemsString = '';
+            if (result.items && result.items.length > 0) {
+                itemsString = result.items.map(i => `- ${i.itemName} (${i.size || '-'}): ${i.qty} pcs`).join('\n');
             }
+            const staffMsg = `🔔 *INFO PESANAN SERAGAM BARU*\n\nDari: ${result.customerName || result.studentName || '-'}\nNo. HP: ${result.customerPhone || '-'}\nKode: ${result.code}\n\n*Rincian Pesanan:*\n${itemsString}\n\nTotal Tagihan: Rp${result.totalAmount.toLocaleString('id-ID')}\n\nSilakan cek aplikasi untuk detailnya.`;
+
+            await notifyUsersAndSarprasGroup(staffUsers, staffMsg);
         } catch (e) {
             console.error('Gagal memproses WA ke Staff Gudang:', e);
         }

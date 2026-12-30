@@ -2,6 +2,7 @@ const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { deleteFile } = require('../services/minioService');
 const whatsappService = require('../services/whatsappService');
+const { sendToSarprasGroup, notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { createNotification } = require('./notificationController');
 const { sendPushToUser } = require('../services/pushService');
 const predictiveService = require('../services/predictiveService');
@@ -716,6 +717,8 @@ exports.createReport = async (req, res) => {
 
                     // Send to all found recipients with delay (exclude assigned tech to avoid duplicate WA)
                     setTimeout(async () => {
+                        await sendToSarprasGroup(msgAdmin);
+
                         const finalRecipients = waRecipients.filter(admin => {
                             if (isDirect && report.technician) {
                                 const isAssignedTech = (admin.name && admin.name === report.technician) || (admin.username && admin.username === report.technician);
@@ -738,6 +741,33 @@ exports.createReport = async (req, res) => {
                             }, cumulativeDelay);
                         }
                     }, isDirect ? 2000 : 30000); // Faster for direct orders
+                } else {
+                    const assetListStr = report.assets?.length > 0
+                        ? report.assets.map(a => `- ${a.name} (${a.code})`).join('\n')
+                        : '- (Non-Aset)';
+                    const urgencyLabels = {
+                        'NORMAL': 'Biasa',
+                        'URGENT': '🚨 Penting',
+                        'EMERGENCY': '🔴 DARURAT'
+                    };
+                    const msgAdminFallback = `Bismillah.\n${targetDept === 'PEMBANGUNAN' ? '🏗️ *LAPORAN PEMBANGUNAN BARU*' : (isDirect ? `👑 *INSTRUKSI LANGSUNG KABID*` : `🔧 *LAPORAN PEMELIHARAAN BARU (SARPRAS)*`)}\n\n` +
+                        `👤 *Pelapor* : ${submitter?.name || submitter?.username || '-'}\n` +
+                        `🏢 *Unit* : ${submitter?.unit?.name || report.unit?.name || '-'}\n` +
+                        `📞 *Kontak* : wa.me/${submitter?.phone?.replace(/^0/, '62') || '-'}\n` +
+                        `⚡ *Urgensi* : ${isDirect ? 'PENGERJAAN PRIORITAS' : (urgencyLabels[report.urgency] || report.urgency)}\n` +
+                        `📂 *Bidang* : ${targetDept === 'PEMBANGUNAN' ? 'Pembangunan' : 'Sarana & Prasarana'}\n` +
+                        `📂 *Kategori* : ${report.category === 'ROUTINE' ? 'Pemeliharaan Rutin' : 'Pemeliharaan Insidentil'}\n` +
+                        `📜 *Kode* : ${code}\n` +
+                        `📋 *Judul* : ${title}\n` +
+                        `📝 *Masalah* : ${description}\n\n` +
+                        (report.location ? `📍 *Lokasi* : ${report.location}\n` : '') +
+                        (targetDept !== 'PEMBANGUNAN' ? `📦 *Aset Terkait* :\n${assetListStr}\n\n` : '') +
+                        `🔗 *Link Laporan* :\n${reportUrl}\n\n` +
+                        `${isDirect ? `*Status*: Otomatis Ditugaskan ke ${report.technician || 'Teknisi'}.` : (targetDept === 'PEMBANGUNAN' ? `*Kepada Kepala Bidang Sarana & Staff Manajemen Aset*, mohon bantu untuk segera ditindaklanjuti.` : `*Kepada Tim Sarpras & Staff Teknisi Aset*, mohon bantu untuk segera ditindaklanjuti.`)}\n\n` +
+                        `Syukron jazakumullahu khairan.`;
+                    setTimeout(() => {
+                        sendToSarprasGroup(msgAdminFallback).catch(() => {});
+                    }, isDirect ? 2000 : 30000);
                 }
 
                 // 3. Notify Technician (If Direct Order)
@@ -1477,15 +1507,8 @@ exports.checkAssetMaintenanceReminders = async () => {
             }
         });
 
-        // 4. Send WA
-        for (const user of recipients) {
-            try {
-                await whatsappService.sendMessage(user.phone, msg);
-                console.log(`[Scheduler] Maintenance reminder sent to ${user.name} (${user.phone})`);
-            } catch (e) {
-                console.error(`[Scheduler] Failed to send WA to ${user.phone}:`, e.message);
-            }
-        }
+        // 4. Send WA to Admins + Sarpras Group
+        await notifyUsersAndSarprasGroup(recipients, msg);
 
     } catch (error) {
         console.error('[Scheduler] checkAssetMaintenanceReminders Error:', error);
@@ -1564,15 +1587,8 @@ exports.checkUnrespondedReports = async () => {
             }
         });
 
-        // Send WhatsApp
-        for (const user of recipients) {
-            try {
-                await whatsappService.sendMessage(user.phone, msg);
-                console.log(`[Scheduler] Unresponded report summary sent to ${user.name} (${user.phone})`);
-            } catch (e) {
-                console.error(`[Scheduler] Failed to send WA to ${user.phone}:`, e.message);
-            }
-        }
+        // Send WhatsApp to Admins + Sarpras Group
+        await notifyUsersAndSarprasGroup(recipients, msg);
 
         // Send In-App Notification to Kepala Bidang Sarana & Staff Manajemen Aset
         const allKabidSarana = await prisma.user.findMany({
@@ -2255,6 +2271,11 @@ exports.addProgress = async (req, res) => {
                 });
             }
 
+            const adminReplyWaMsg = `Bismillah.\n💬 *PESAN BARU (PEMELIHARAAN)*\n\n` +
+                `Pelapor *${senderName}* membalas pada laporan *${report.code}*:\n` +
+                `"${message}"\n\n` +
+                `Cek selengkapnya: ${maintenanceUrl}`;
+
             for (const admin of notifRecipients) {
                 if (mentionedUserIds.includes(admin.id)) continue;
                 // In-App Notif
@@ -2268,13 +2289,10 @@ exports.addProgress = async (req, res) => {
                 
                 // WA Notif
                 if (admin.phone) {
-                    const waMsg = `Bismillah.\n💬 *PESAN BARU (PEMELIHARAAN)*\n\n` +
-                        `Pelapor *${senderName}* membalas pada laporan *${report.code}*:\n` +
-                        `"${message}"\n\n` +
-                        `Cek selengkapnya: ${maintenanceUrl}`;
-                    whatsappService.sendMessage(admin.phone, waMsg).catch(e => console.error(e));
+                    whatsappService.sendMessage(admin.phone, adminReplyWaMsg).catch(e => console.error(e));
                 }
             }
+            sendToSarprasGroup(adminReplyWaMsg).catch(() => {});
             // Also notify technician if assigned and has phone
             if (report.status === 'ASSIGNED' || report.status === 'IN_PROGRESS') {
                 if (report.technician) {

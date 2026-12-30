@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const whatsappService = require('../services/whatsappService');
+const { sendToSarprasGroup, notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { sendPushToUser, sendPushToKabid } = require('../services/pushService');
 const { createNotification } = require('./notificationController');
 const aiService = require('../services/aiService');
@@ -2076,9 +2077,7 @@ exports.sendDailyPersonnelSummary = async (req = null, res = null) => {
         });
 
         if (!kabid?.phone) {
-            console.log('[Personnel] Kabid phone not found.');
-            if (res) return res.status(400).json({ error: 'Nomor WhatsApp Kabid tidak ditemukan.' });
-            return;
+            console.log('[Personnel] Kabid phone not found; will still deliver summary to Sarpras group.');
         }
 
         const cleanSummaryText = (s) => (s || '')
@@ -2322,8 +2321,8 @@ exports.sendDailyPersonnelSummary = async (req = null, res = null) => {
             summaryText +
             `_Silakan cek detail lengkapnya di aplikasi Manajemen Aset._`;
 
-        await whatsappService.sendMessage(kabid.phone, msg);
-        console.log('[Personnel] Daily Summary sent to Kabid.');
+        await notifyUsersAndSarprasGroup(kabid?.phone ? [kabid] : [], msg);
+        console.log('[Personnel] Daily Summary sent to Kabid & Sarpras group.');
 
         // Push Notification to Kabid
         await sendPushToKabid(
@@ -2509,8 +2508,8 @@ exports.checkPlanDeadlines = async () => {
             }
         }
 
-        // Notify Kabid if there are overdue plans
-        if (overduePlansForKabid.length > 0 && kabid?.phone) {
+        // Notify Kabid + Sarpras Group if there are overdue plans
+        if (overduePlansForKabid.length > 0) {
             const overdueListText = overduePlansForKabid
                 .map((o, idx) => `${idx + 1}. *${o.staffName}* (${o.position})\n   📌 ${o.title}\n   ⏳ Terlambat: ${o.daysLate} hari | Progres: ${o.progress}%`)
                 .join('\n\n');
@@ -2521,11 +2520,7 @@ exports.checkPlanDeadlines = async () => {
                 `${overdueListText}\n\n` +
                 `Detail lengkap dapat dipantau melalui Tab Perencanaan Kerja di Laporan Staff.`;
 
-            try {
-                await whatsappService.sendMessage(kabid.phone, kabidMsg);
-            } catch (kabidErr) {
-                console.error('[WorkPlan WA Kabid] Gagal kirim ke Kabid:', kabidErr.message);
-            }
+            await notifyUsersAndSarprasGroup(kabid?.phone ? [kabid] : [], kabidMsg);
         }
     } catch (err) {
         console.error('[Personnel] Work Plan Deadlines Check Error:', err.message);
@@ -3084,6 +3079,8 @@ exports.proposeSanctionLift = async (req, res) => {
             }
         }
 
+        await sendToSarprasGroup(waMsg);
+
         res.json({ message: 'Pengajuan pencabutan sanksi berhasil dikirim.' });
     } catch (err) {
         console.error('[Propose Sanction Lift Error]', err.message);
@@ -3172,11 +3169,7 @@ exports.reviewSanctionLift = async (req, res) => {
                 `📝 *Catatan*: ${reviewNotes || 'Tidak ada catatan'}\n\n` +
                 `Hak akses peminjaman kendaraan pengguna telah diaktifkan kembali.`;
 
-            for (const st of staffKendaraan) {
-                if (st.phone && st.phone.trim() && st.phone !== '08') {
-                    try { await whatsappService.sendMessage(st.phone.trim(), teamApproveMsg); } catch (e) { }
-                }
-            }
+            await notifyUsersAndSarprasGroup(staffKendaraan, teamApproveMsg);
 
             res.json({ message: 'Sanksi berhasil dicabut.' });
         } else {
@@ -3222,11 +3215,7 @@ exports.reviewSanctionLift = async (req, res) => {
                 `📝 *Catatan*: ${reviewNotes || 'Tidak ada catatan'}\n\n` +
                 `Akun pengguna tetap berada dalam status pembekuan.`;
 
-            for (const st of staffKendaraan) {
-                if (st.phone && st.phone.trim() && st.phone !== '08') {
-                    try { await whatsappService.sendMessage(st.phone.trim(), teamRejectMsg); } catch (e) { }
-                }
-            }
+            await notifyUsersAndSarprasGroup(staffKendaraan, teamRejectMsg);
 
             res.json({ message: 'Pengajuan pencabutan sanksi ditolak.' });
         }

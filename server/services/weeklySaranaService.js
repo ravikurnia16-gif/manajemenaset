@@ -6,6 +6,7 @@ const ExcelJS = require('exceljs');
 const xlsx = require('xlsx');
 const aiService = require('./aiService');
 const { sendMessage } = require('./whatsappService');
+const { notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { isHolidayOrWeekend } = require('../utils/holidayHelper');
 
 dayjs.extend(utc);
@@ -3075,7 +3076,6 @@ async function notifyKabidWeeklyRecap() {
     const kabidUsers = allUsers.filter(
         (u) => (u.position || '').toLowerCase().includes('kepala bidang sarana') && u.phone
     );
-    if (kabidUsers.length === 0) return null;
 
     const staffUsers = allUsers.filter((u) => u.role === 'ADMIN_ASET');
     const submittedNames = [];
@@ -3093,13 +3093,7 @@ async function notifyKabidWeeklyRecap() {
         `⚠️ *Belum Mengisi (${missingNames.length}):*\n${missingNames.length > 0 ? missingNames.map(n => `• ${n}`).join('\n') : 'Semua staf sudah mengisi!'}\n\n` +
         `Silakan buka *Kantor AI → Tab Laporan Pekanan* untuk menarik data otomatis & menyusun laporan resmi.`;
 
-    for (const kabid of kabidUsers) {
-        try {
-            await sendMessage(kabid.phone, msg);
-        } catch (err) {
-            console.error(`[WeeklySarana] Gagal kirim rekap Kabid ke ${kabid.name}:`, err.message);
-        }
-    }
+    await notifyUsersAndSarprasGroup(kabidUsers, msg);
     return { submitted: submittedNames.length, missing: missingNames.length };
 }
 

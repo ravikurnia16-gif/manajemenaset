@@ -169,6 +169,7 @@ exports.getWeeklyDraft = async (req, res) => {
 };
 
 const { sendMessage } = require('../services/whatsappService');
+const { sendToSarprasGroup } = require('../utils/sarprasGroupNotification');
 
 exports.checkMissingWeeklyReports = async () => {
     try {
@@ -226,8 +227,7 @@ exports.checkMissingWeeklyReports = async () => {
         });
 
         if (recipients.length === 0) {
-            console.log('[Scheduler] No recipients found for missing report notification.');
-            return;
+            console.log('[Scheduler] No personal recipients found for missing report notification (sending to Sarpras group).');
         }
 
         const vehicleListStr = missingVehicles.map(v => `- ${v.name} (${v.plateNumber})`).join('\n');
@@ -252,6 +252,7 @@ exports.checkMissingWeeklyReports = async () => {
                 }
             }, cumulativeDelay);
         }
+        await sendToSarprasGroup(message);
     } catch (error) {
         console.error('Failed to check missing vehicle reports:', error.message);
     }

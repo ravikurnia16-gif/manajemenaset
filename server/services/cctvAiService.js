@@ -584,6 +584,10 @@ async function resolveAlertRecipients({ camera, prismaClient }) {
     }
 
     const targets = [];
+    const { SARPRAS_ADMIN_GROUP_JID } = require('../utils/sarprasGroupNotification');
+    if (SARPRAS_ADMIN_GROUP_JID) {
+        targets.push(SARPRAS_ADMIN_GROUP_JID);
+    }
     if (process.env.SARPRAS_GROUP_WA_ID) {
         targets.push(process.env.SARPRAS_GROUP_WA_ID.trim());
     }

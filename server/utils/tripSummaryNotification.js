@@ -1,6 +1,6 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-const whatsappService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('./sarprasGroupNotification');
 
 /**
  * Sends a weekly summary of bus bookings for the current week to specific leads.
@@ -29,8 +29,7 @@ const sendWeeklyBusTripSummary = async () => {
         });
 
         if (leads.length === 0) {
-            console.warn("[Weekly Trip Summary] Skip: No target users (Kepala Bidang Sarana) found with phone numbers.");
-            return;
+            console.warn("[Weekly Trip Summary] No personal phone found for Kepala Bidang Sarana; delivering to Sarpras group.");
         }
 
         // 3. Fetch BusBookings for this week
@@ -49,13 +48,7 @@ const sendWeeklyBusTripSummary = async () => {
         if (busBookings.length === 0) {
             console.log('[Weekly Trip Summary] No bus bookings for this week. Sending empty report.');
             const emptyMsg = `Bismillah.\n📢 *LAPORAN JADWAL OPERASIONAL BUS PEKAN INI* 🚌\nPeriode: ${monday.toLocaleDateString('id-ID')} s/d ${sunday.toLocaleDateString('id-ID')}\n\n*Tidak ada agenda perjalanan bus yang tercatat untuk pekan ini.*\n\nTerima kasih.`;
-            for (const lead of leads) {
-                try {
-                    await whatsappService.sendMessage(lead.phone, emptyMsg);
-                } catch (e) {
-                    console.error(`[Weekly Trip Summary] Failed to send empty report to ${lead.name}:`, e.message);
-                }
-            }
+            await notifyUsersAndSarprasGroup(leads, emptyMsg);
             return;
         }
 
@@ -89,14 +82,7 @@ const sendWeeklyBusTripSummary = async () => {
         msg += `📈 *Total Perjalanan Bus Pekan Ini:* ${busBookings.length} Perjalanan\n\n`;
         msg += `_Pesan otomatis dari Sistem Manajemen Aset_`;
 
-        for (const lead of leads) {
-            try {
-                await whatsappService.sendMessage(lead.phone, msg);
-                console.log(`[Weekly Trip Summary] SUCCESS: Message sent to ${lead.name}`);
-            } catch (err) {
-                console.error(`[Weekly Trip Summary] ERROR sending to ${lead.name}:`, err.message);
-            }
-        }
+        await notifyUsersAndSarprasGroup(leads, msg);
 
         console.log(`[Weekly Trip Summary] Task completed.`);
 

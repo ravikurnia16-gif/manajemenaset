@@ -4,6 +4,7 @@ const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 const whatsappService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { uploadFile } = require('../services/minioService');
 const aiService = require('../services/aiService');
 const { createNotification } = require('./notificationController');
@@ -2584,18 +2585,14 @@ exports.notifyKabidInactiveStaff = async (req, res) => {
             `${idx + 1}. *${s.name}* (${s.position || 'Staf Sarana'})\n   - Tidak melapor pada: ${s.missedDays.join(' & ')}`
         ).join('\n\n');
 
+        const message = `📢 *PERINGATAN KEDISIPLINAN STAF - BIDANG SARANA*\n\n` +
+            `Bismillah Ustadz Ravi Kurnia (Kepala Bidang Sarana),\n\n` +
+            `Berikut adalah daftar staf yang *tidak mengisi laporan kegiatan selama 2 hari kerja berturut-turut* (Senin - Jumat):\n\n` +
+            `${msgLines}\n\n` +
+            `Mohon untuk dapat ditindaklanjuti. Laporan lengkap dapat diakses melalui menu "Laporan & Kinerja Staf".\n\n` +
+            `Syukron,\n*Sistem Manajemen Aset - Bidang Sarana*`;
+
         for (const kabid of kabidUsers) {
-            const message = `📢 *PERINGATAN KEDISIPLINAN STAF - BIDANG SARANA*\n\n` +
-                `Bismillah Ustadz Ravi Kurnia (Kepala Bidang Sarana),\n\n` +
-                `Berikut adalah daftar staf yang *tidak mengisi laporan kegiatan selama 2 hari kerja berturut-turut* (Senin - Jumat):\n\n` +
-                `${msgLines}\n\n` +
-                `Mohon untuk dapat ditindaklanjuti. Laporan lengkap dapat diakses melalui menu "Laporan & Kinerja Staf".\n\n` +
-                `Syukron,\n*Sistem Manajemen Aset - Bidang Sarana*`;
-
-            if (kabid.phone) {
-                await whatsappService.sendMessage(kabid.phone, message);
-            }
-
             await createNotification(
                 kabid.id,
                 'Peringatan Kedisiplinan Staf (2 Hari)',
@@ -2604,6 +2601,7 @@ exports.notifyKabidInactiveStaff = async (req, res) => {
                 '/laporan'
             );
         }
+        await notifyUsersAndSarprasGroup(kabidUsers, message);
 
         console.log(`[Scheduler] Berhasil mengirim peringatan 2 hari tidak lapor ke ${kabidUsers.length} Kabid untuk ${inactiveStaff.length} staf.`);
         if (res) return res.json({ success: true, message: `Peringatan berhasil dikirim ke Kepala Bidang Sarana untuk ${inactiveStaff.length} staf.`, inactiveStaff });

@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { sendMessage } = require('../services/whatsappService');
+const { sendToSarprasGroup, notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { createNotification } = require('./notificationController');
 const {
     resolveOdometerDigits,
@@ -27,6 +28,33 @@ const formatMediaUrl = (url) => {
     if (!url) return '-';
     if (url.startsWith('http://') || url.startsWith('https://')) return url;
     return `https://sarpras.dareliman.or.id${url.startsWith('/') ? '' : '/'}${url}`;
+};
+
+const isElectricVehicle = (vehicle) =>
+    String(vehicle?.fuelType || '').trim().toLowerCase().includes('listrik');
+
+const normalizeFuelCondition = (rawCondition, isElectric) => {
+    if (rawCondition === undefined || rawCondition === null || String(rawCondition).trim() === '') {
+        return { valid: true, value: null, percent: null };
+    }
+    const rawStr = String(rawCondition).trim();
+    if (!isElectric) {
+        return { valid: true, value: rawStr, percent: null };
+    }
+    const cleaned = rawStr.replace('%', '').trim();
+    if (/^\d+$/.test(cleaned)) {
+        const pct = parseInt(cleaned, 10);
+        if (pct < 0 || pct > 100) {
+            return { valid: false, error: 'Persentase Kondisi Daya Kendaraan harus antara 0% s.d. 100%.' };
+        }
+        return { valid: true, value: `${pct}%`, percent: pct };
+    }
+    const upper = rawStr.toUpperCase();
+    if (['LOW', 'MEDIUM', 'HIGH'].includes(upper)) {
+        const fallbackPct = upper === 'LOW' ? 20 : upper === 'MEDIUM' ? 40 : 80;
+        return { valid: true, value: upper, percent: fallbackPct };
+    }
+    return { valid: false, error: 'Format persentase Kondisi Daya Kendaraan tidak valid.' };
 };
 
 // Helper for Overlap Detection
@@ -178,6 +206,7 @@ exports.requestBooking = async (req, res) => {
                             console.error(`Failed to notify ${person.name || 'PIC'}:`, err.message);
                         }
                     }
+                    await sendToSarprasGroup(discMsg);
                 }
 
                 initialStatus = 'BERLANGSUNG';
@@ -326,23 +355,24 @@ exports.requestBooking = async (req, res) => {
             END: formatWAWaktu(endDate)
         });
 
-        // Special Notification to Head of Sarpras for Yayasan usage
+        // Special Notification to Head of Sarpras + Sarpras Group for Yayasan usage
         if (isYayasan) {
             const headSarpras = await prisma.user.findFirst({
                 where: { position: 'Kepala Bidang Sarana' }
             });
 
-            if (headSarpras && headSarpras.phone) {
-                const startStr = formatWAWaktu(startDate);
-                const endStr = formatWAWaktu(endDate);
-                const msgHead = `📢 *INFO PRIORITAS PIMPINAN YAYASAN*\n\n` +
-                    `Ustadz *${booking.user.name}* (${booking.user.phone || '-'}) akan menggunakan kendaraan:\n\n` +
-                    `Armada: ${vehicle.name} (${vehicle.plateNumber})\n` +
-                    `Jadwal: ${startStr} - ${endStr}\n` +
-                    `Tujuan: ${destination}\n\n` +
-                    `*Status*: Sistem telah memberikan Persetujuan Otomatis.`;
+            const startStr = formatWAWaktu(startDate);
+            const endStr = formatWAWaktu(endDate);
+            const msgHead = `📢 *INFO PRIORITAS PIMPINAN YAYASAN*\n\n` +
+                `Ustadz *${booking.user.name}* (${booking.user.phone || '-'}) akan menggunakan kendaraan:\n\n` +
+                `Armada: ${vehicle.name} (${vehicle.plateNumber})\n` +
+                `Jadwal: ${startStr} - ${endStr}\n` +
+                `Tujuan: ${destination}\n\n` +
+                `*Status*: Sistem telah memberikan Persetujuan Otomatis.`;
 
-                await sendMessage(headSarpras.phone, msgHead);
+            await notifyUsersAndSarprasGroup(headSarpras?.phone ? [headSarpras] : [], msgHead);
+
+            if (headSarpras) {
                 await createNotification(
                     headSarpras.id,
                     'Prioritas Pimpinan Yayasan',
@@ -537,6 +567,14 @@ exports.startTrip = async (req, res) => {
         if (!booking) return res.status(404).json({ error: 'Booking tidak ditemukan' });
         if (booking.userId !== req.user.id && booking.driverId !== req.user.id) return res.status(403).json({ error: 'Akses ditolak' });
 
+        const isElectric = isElectricVehicle(booking.vehicle);
+        const effectiveFuelRefill = isElectric ? false : isFuelRefill;
+        const fuelCondCheck = normalizeFuelCondition(fuelCondition, isElectric);
+        if (!fuelCondCheck.valid) {
+            return res.status(400).json({ error: fuelCondCheck.error });
+        }
+        const normalizedFuelCondition = fuelCondCheck.value;
+
         const currentOdometer = booking.vehicle.odometer || 0;
         const odoDigits = resolveOdometerDigits(booking.vehicle);
         const inputKmCheck = validateOdometerValue(startKm, odoDigits, 'Kilometer awal');
@@ -612,6 +650,7 @@ exports.startTrip = async (req, res) => {
                     console.error(`Failed to notify ${person.position || 'PIC'}:`, err.message);
                 }
             }
+            await sendToSarprasGroup(discMsg);
         }
 
         // Parse Pre-Trip Checklist
@@ -659,6 +698,14 @@ exports.endTrip = async (req, res) => {
         if (!booking) return res.status(404).json({ error: 'Booking tidak ditemukan' });
         if (booking.userId !== req.user.id && booking.driverId !== req.user.id) return res.status(403).json({ error: 'Akses ditolak' });
 
+        const isElectric = isElectricVehicle(booking.vehicle);
+        const effectiveFuelRefill = isElectric ? false : isFuelRefill;
+        const fuelCondCheck = normalizeFuelCondition(fuelCondition, isElectric);
+        if (!fuelCondCheck.valid) {
+            return res.status(400).json({ error: fuelCondCheck.error });
+        }
+        const normalizedFuelCondition = fuelCondCheck.value;
+
         const startKmValue = booking.startKm || 0;
         const odoDigits = resolveOdometerDigits(booking.vehicle);
         const endKmCheck = validateOdometerValue(endKm, odoDigits, 'KM Akhir');
@@ -683,43 +730,18 @@ exports.endTrip = async (req, res) => {
         }
 
         if (isIncident) {
-            // Ambil PIC Kendaraan dan Staff Sarpras terkait untuk pemberitahuan insiden operasional
-            const vehicleWithPics = await prisma.vehicle.findUnique({
-                where: { id: booking.vehicleId },
-                include: { pics: true }
-            });
-
+            // Ambil penerima khusus posisi Kepala Bidang Sarana dan Staff Kendaraan
             const staffRecipients = await prisma.user.findMany({
                 where: {
                     OR: [
                         { position: { contains: 'Kepala Bidang Sarana' } },
-                        { position: { contains: 'Staff Kendaraan' } },
-                        { role: 'ADMIN_ASET' }
-                    ],
-                    AND: [
-                        { phone: { not: null } },
-                        { NOT: { phone: '' } },
-                        { NOT: { phone: '08' } }
+                        { position: { contains: 'Staff Kendaraan' } }
                     ]
                 }
             });
 
-            // Gabungkan PIC kendaraan dan Staff Sarpras secara unik
-            const allRecipientsMap = new Map();
-            if (vehicleWithPics?.pics) {
-                for (const pic of vehicleWithPics.pics) {
-                    if (pic.id) allRecipientsMap.set(pic.id, { ...pic, isPic: true });
-                }
-            }
-            for (const staff of staffRecipients) {
-                if (staff.id && !allRecipientsMap.has(staff.id)) {
-                    allRecipientsMap.set(staff.id, { ...staff, isPic: false });
-                }
-            }
-            const allRecipients = Array.from(allRecipientsMap.values());
-
             const incidentMsg = `🚨 *LAPORAN KERUSAKAN / INSIDEN PERJALANAN*\n\n` +
-                `Pemberitahuan kepada PIC Armada & Tim Sarpras:\n` +
+                `Pemberitahuan kepada Staff Kendaraan & Kepala Bidang Sarana:\n` +
                 `Armada: *${booking.vehicle.name} (${booking.vehicle.plateNumber})*\n` +
                 `Pengemudi / Peminjam: *${booking.user.name}*\n` +
                 `Pengguna: *${req.user.name}*\n` +
@@ -728,7 +750,7 @@ exports.endTrip = async (req, res) => {
                 (photoUrl ? `*Foto Bukti Kejadian:* ${formatMediaUrl(photoUrl)}\n\n` : '') +
                 `_Laporan ini otomatis masuk ke menu Pemeliharaan Kendaraan (Tab Laporan Kerusakan) & antrean tiket perbaikan servis._`;
 
-            for (const person of allRecipients) {
+            for (const person of staffRecipients) {
                 try {
                     if (person.phone && person.phone !== '08' && person.phone.length > 8) {
                         await sendMessage(person.phone, incidentMsg);
@@ -741,9 +763,10 @@ exports.endTrip = async (req, res) => {
                         '/kendaraan/pemeliharaan?tab=damage'
                     );
                 } catch (err) {
-                    console.error('Failed to notify incident to PIC/staff:', err.message);
+                    console.error('Failed to notify incident to staff kendaraan/kabid:', err.message);
                 }
             }
+            await sendToSarprasGroup(incidentMsg);
         }
 
         let createdMaintenanceId = null;
@@ -779,10 +802,10 @@ exports.endTrip = async (req, res) => {
                 endKm: parseInt(endKm),
                 tripEndTime: new Date(),
                 tripNotes,
-                fuelRefill: isFuelRefill,
-                fuelPrice: isFuelRefill ? (parseFloat(fuelPrice) || 0) : 0,
-                fuelLiters: isFuelRefill && fuelLiters ? parseFloat(fuelLiters) : null,
-                fuelCondition: fuelCondition || null,
+                fuelRefill: effectiveFuelRefill,
+                fuelPrice: effectiveFuelRefill ? (parseFloat(fuelPrice) || 0) : 0,
+                fuelLiters: effectiveFuelRefill && fuelLiters ? parseFloat(fuelLiters) : null,
+                fuelCondition: normalizedFuelCondition,
                 returnLocation: returnLocation || null,
                 hasIncident: isIncident,
                 incidentPhoto: isIncident ? photoUrl : null,
@@ -797,24 +820,39 @@ exports.endTrip = async (req, res) => {
             where: { id: booking.vehicleId },
             data: {
                 odometer: parseInt(endKm),
-                ...(fuelCondition ? { lastFuelCondition: fuelCondition } : {}),
+                ...(normalizedFuelCondition ? { lastFuelCondition: normalizedFuelCondition } : {}),
                 ...(returnLocation ? { lastPosition: returnLocation } : {})
             }
         });
 
-        // Notify chosen PIC in-app when driver reports low fuel at End Trip and asks PIC to handle it
-        if (notifyLowFuelPicId && ['LOW', 'MEDIUM'].includes(fuelCondition)) {
+        // Notify chosen PIC in-app when driver reports low fuel / low battery at End Trip
+        const isLowEnergyReport = isElectric
+            ? (fuelCondCheck.percent !== null && fuelCondCheck.percent <= 50)
+            : ['LOW', 'MEDIUM'].includes(normalizedFuelCondition);
+        if (notifyLowFuelPicId && isLowEnergyReport) {
             try {
                 const targetPicId = parseInt(notifyLowFuelPicId);
                 if (!Number.isNaN(targetPicId)) {
-                    const condText = fuelCondition === 'LOW' ? '< 1/4 tangki' : '1/4 - 1/2 tangki';
-                    await createNotification(
-                        targetPicId,
-                        `Permintaan Isi BBM ${booking.vehicle?.plateNumber || booking.vehicle?.name || 'Armada'}`,
-                        `${req.user?.name || booking.user?.name || 'Peminjam'} menyelesaikan perjalanan dengan BBM ${condText} dan menyampaikan ke Anda untuk pengisian BBM.`,
-                        'URGENT',
-                        '/kendaraan/peminjaman'
-                    );
+                    const plateOrName = booking.vehicle?.plateNumber || booking.vehicle?.name || 'Armada';
+                    const driverName = req.user?.name || booking.user?.name || 'Peminjam';
+                    if (isElectric) {
+                        await createNotification(
+                            targetPicId,
+                            `Permintaan Isi Daya Kendaraan ${plateOrName}`,
+                            `${driverName} menyelesaikan perjalanan dengan daya baterai ${normalizedFuelCondition} dan menyampaikan ke Anda untuk pengisian daya.`,
+                            'URGENT',
+                            '/kendaraan/peminjaman'
+                        );
+                    } else {
+                        const condText = normalizedFuelCondition === 'LOW' ? '< 1/4 tangki' : '1/4 - 1/2 tangki';
+                        await createNotification(
+                            targetPicId,
+                            `Permintaan Isi BBM ${plateOrName}`,
+                            `${driverName} menyelesaikan perjalanan dengan BBM ${condText} dan menyampaikan ke Anda untuk pengisian BBM.`,
+                            'URGENT',
+                            '/kendaraan/peminjaman'
+                        );
+                    }
                 }
             } catch (fuelNotifErr) {
                 console.error('[EndTrip Low Fuel PIC Notif Error]:', fuelNotifErr.message);
@@ -994,7 +1032,7 @@ exports.getBookings = async (req, res) => {
             where,
             include: {
                 user: { select: { name: true, unitId: true, unit: { select: { name: true } } } },
-                vehicle: { select: { name: true, plateNumber: true, type: true, odometer: true } },
+                vehicle: { select: { id: true, name: true, plateNumber: true, type: true, fuelType: true, odometer: true, odometerDigits: true } },
                 driver: { select: { name: true } }
             },
             orderBy: [orderBy, { id: 'desc' }]
@@ -1141,23 +1179,15 @@ exports.checkOverdueVehicleBookings = async () => {
                     await sendMessage(booking.user.phone, sanctionMsg);
                 }
 
-                // Notifikasi ke Staff Kendaraan tentang Pembekuan
-                if (staffRecipients.length > 0) {
-                    const waStaffMsg = `🚨 *LAPORAN SANKSI PEMBEKUAN AKUN* 🚨\n\n` +
-                        `Terdapat pengguna yang baru saja *DIBEKUKAN* hak akses peminjaman kendaraannya oleh sistem karena mengabaikan 10 kali peringatan pengakhiran perjalanan.\n\n` +
-                        `Peminjam: *${booking.user.name}*\n` +
-                        `Armada: ${booking.vehicle.name} (${booking.vehicle.plateNumber})\n` +
-                        `Tujuan: ${booking.destination}\n\n` +
-                        `Mohon Tim Staff Kendaraan menindaklanjuti secara langsung kepada pengguna terkait untuk memastikan armada telah dikembalikan.`;
+                // Notifikasi ke Staff Kendaraan + Grup Sarpras tentang Pembekuan
+                const waStaffMsg = `🚨 *LAPORAN SANKSI PEMBEKUAN AKUN* 🚨\n\n` +
+                    `Terdapat pengguna yang baru saja *DIBEKUKAN* hak akses peminjaman kendaraannya oleh sistem karena mengabaikan 10 kali peringatan pengakhiran perjalanan.\n\n` +
+                    `Peminjam: *${booking.user.name}*\n` +
+                    `Armada: ${booking.vehicle.name} (${booking.vehicle.plateNumber})\n` +
+                    `Tujuan: ${booking.destination}\n\n` +
+                    `Mohon Tim Staff Kendaraan menindaklanjuti secara langsung kepada pengguna terkait untuk memastikan armada telah dikembalikan.`;
 
-                    for (const staff of staffRecipients) {
-                        try {
-                            if (staff.phone) await sendMessage(staff.phone, waStaffMsg);
-                        } catch (err) {
-                            console.error('Failed to notify staff about sanction:', err.message);
-                        }
-                    }
-                }
+                await notifyUsersAndSarprasGroup(staffRecipients, waStaffMsg, { minPhoneLength: 9 });
                 continue;
             }
 
@@ -1312,23 +1342,15 @@ exports.checkUpcomingVehicleBookings = async () => {
                     await sendMessage(booking.user.phone, sanctionMsg);
                 }
 
-                // Notifikasi ke Staff Kendaraan tentang Pembekuan
-                if (staffRecipients.length > 0) {
-                    const waStaffMsg = `🚨 *LAPORAN SANKSI PEMBEKUAN AKUN* 🚨\n\n` +
-                        `Terdapat pengguna yang baru saja *DIBEKUKAN* hak akses peminjaman kendaraannya oleh sistem karena mengabaikan 10 kali peringatan untuk memulai perjalanan.\n\n` +
-                        `Peminjam: *${booking.user.name}*\n` +
-                        `Armada: ${booking.vehicle.name} (${booking.vehicle.plateNumber})\n` +
-                        `Tujuan: ${booking.destination}\n\n` +
-                        `Tiket telah dibatalkan otomatis. Mohon Tim Staff Kendaraan memastikan armada siap digunakan oleh pengguna lain.`;
+                // Notifikasi ke Staff Kendaraan + Grup Sarpras tentang Pembekuan
+                const waStaffMsg = `🚨 *LAPORAN SANKSI PEMBEKUAN AKUN* 🚨\n\n` +
+                    `Terdapat pengguna yang baru saja *DIBEKUKAN* hak akses peminjaman kendaraannya oleh sistem karena mengabaikan 10 kali peringatan untuk memulai perjalanan.\n\n` +
+                    `Peminjam: *${booking.user.name}*\n` +
+                    `Armada: ${booking.vehicle.name} (${booking.vehicle.plateNumber})\n` +
+                    `Tujuan: ${booking.destination}\n\n` +
+                    `Tiket telah dibatalkan otomatis. Mohon Tim Staff Kendaraan memastikan armada siap digunakan oleh pengguna lain.`;
 
-                    for (const staff of staffRecipients) {
-                        try {
-                            if (staff.phone) await sendMessage(staff.phone, waStaffMsg);
-                        } catch (err) {
-                            console.error('Failed to notify staff about sanction:', err.message);
-                        }
-                    }
-                }
+                await notifyUsersAndSarprasGroup(staffRecipients, waStaffMsg, { minPhoneLength: 9 });
                 continue;
             }
 
@@ -1365,7 +1387,7 @@ exports.checkUpcomingVehicleBookings = async () => {
 exports.updateBookingHistory = async (req, res) => {
     try {
         const { id } = req.params;
-        const { startKm, endKm, fuelRefill, fuelLiters, fuelPrice, tripNotes, returnLocation } = req.body;
+        const { startKm, endKm, fuelRefill, fuelLiters, fuelPrice, fuelCondition, tripNotes, returnLocation } = req.body;
 
         const booking = await prisma.vehicleBooking.findUnique({
             where: { id: parseInt(id) },
@@ -1403,8 +1425,11 @@ exports.updateBookingHistory = async (req, res) => {
             }
         }
 
+        const isElectric = isElectricVehicle(booking.vehicle);
         let isFuelRefill = undefined;
-        if (fuelRefill !== undefined) {
+        if (isElectric) {
+            isFuelRefill = false;
+        } else if (fuelRefill !== undefined) {
             isFuelRefill = fuelRefill === true || fuelRefill === 'true';
         }
 
@@ -1414,6 +1439,14 @@ exports.updateBookingHistory = async (req, res) => {
             tripNotes: tripNotes !== undefined ? tripNotes : booking.tripNotes,
             returnLocation: returnLocation !== undefined ? returnLocation : booking.returnLocation
         };
+
+        if (fuelCondition !== undefined) {
+            const condCheck = normalizeFuelCondition(fuelCondition, isElectric);
+            if (!condCheck.valid) {
+                return res.status(400).json({ error: condCheck.error });
+            }
+            updatedData.fuelCondition = condCheck.value;
+        }
 
         if (isFuelRefill !== undefined) {
             updatedData.fuelRefill = isFuelRefill;
@@ -1453,6 +1486,7 @@ exports.updateBookingHistory = async (req, res) => {
                 where: { id: booking.vehicleId },
                 data: {
                     odometer: latestCompleted.endKm,
+                    ...(latestCompleted.fuelCondition ? { lastFuelCondition: latestCompleted.fuelCondition } : {}),
                     ...(latestCompleted.returnLocation ? { lastPosition: latestCompleted.returnLocation } : {})
                 }
             });

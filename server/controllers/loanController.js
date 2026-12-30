@@ -2,6 +2,7 @@ const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { createNotification } = require('./notificationController');
 const whatsappService = require('../services/whatsappService');
+const { sendToSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { v4: uuidv4 } = require('uuid');
 
 exports.requestLoan = async (req, res) => {
@@ -79,6 +80,9 @@ exports.requestLoan = async (req, res) => {
 
                     console.log(`[Loan Notif] Found ${specialAdmins.length} special admins to notify.`);
 
+                    const assetListStr = unitAssets.map(a => `- ${a.name} (${a.code})`).join('\n');
+                    const message = `Bismillah.\n📢 *PERMOHONAN PINJAM ASET YAYASAN*\n\nUser *${requesterName}* mengajukan peminjaman aset Yayasan:\n\n${assetListStr}\n\nKeperluan: ${purpose}\nKembali: ${expectedReturnDate}\n\nMohon tinjau di sistem.`;
+
                     for (const admin of specialAdmins) {
                         try {
                             await createNotification(
@@ -90,8 +94,6 @@ exports.requestLoan = async (req, res) => {
                             );
 
                             if (admin.phone && admin.phone.trim()) {
-                                const assetListStr = unitAssets.map(a => `- ${a.name} (${a.code})`).join('\n');
-                                const message = `Bismillah.\n📢 *PERMOHONAN PINJAM ASET YAYASAN*\n\nUser *${requesterName}* mengajukan peminjaman aset Yayasan:\n\n${assetListStr}\n\nKeperluan: ${purpose}\nKembali: ${expectedReturnDate}\n\nMohon tinjau di sistem.`;
                                 await whatsappService.sendMessage(admin.phone, message);
                                 console.log(`[Loan Notif] WA sent to ${admin.position || admin.role}: ${admin.name}`);
                             }
@@ -99,6 +101,8 @@ exports.requestLoan = async (req, res) => {
                             console.error(`[Loan Notif] Failed to notify special admin ${admin.name}:`, e.message);
                         }
                     }
+
+                    await sendToSarprasGroup(message);
                 } else {
                     // Notify all ADMIN_UNIT in the owner unit
                     const unitAdmins = await prisma.user.findMany({

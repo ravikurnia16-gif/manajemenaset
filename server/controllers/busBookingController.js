@@ -3,6 +3,7 @@ const prisma = new PrismaClient();
 const whatsappService = require('../services/whatsappService');
 const { createNotification } = require('./notificationController');
 const { formatPhoneForWA } = require('../utils/phoneFormatter');
+const { notifyUsersAndSarprasGroup, sendToSarprasGroup } = require('../utils/sarprasGroupNotification');
 
 // 1. Create Bus Booking (No Approval Flow)
 const createBusBooking = async (req, res) => {
@@ -158,36 +159,35 @@ const createBusBooking = async (req, res) => {
                     }
                 });
 
-                if (finalRecipients.length > 0) {
-                    const cleanPhone = formatPhoneForWA(requesterPhone);
-                    const waLink = cleanPhone ? `https://wa.me/${cleanPhone}` : null;
+                const cleanPhone = formatPhoneForWA(requesterPhone);
+                const waLink = cleanPhone ? `https://wa.me/${cleanPhone}` : null;
 
-                    const adminMsg = `Bismillah.\n*BOOKING BUS BARU*\n\n` +
-                        `Pemohon: ${requesterLabel}\n` +
-                        `No. HP: ${requesterPhone || '-'}\n` +
-                        `Armada: ${vehicleNames}\n` +
-                        `Tujuan: ${destination}\n` +
-                        `Keperluan: ${purpose || '-'}\n` +
-                        `Penumpang: ${passengerCount} Orang\n` +
-                        `Jadwal: ${new Date(startDate).toLocaleString('id-ID')} s/d ${new Date(endDate).toLocaleString('id-ID')}\n` +
-                        `Token: ${token}\n\n` +
-                        (waLink ? `*Hubungi Pemesan:* ${waLink}\n\n` : '') +
-                        `_Sistem Manajemen Aset_`;
+                const adminMsg = `Bismillah.\n*BOOKING BUS BARU*\n\n` +
+                    `Pemohon: ${requesterLabel}\n` +
+                    `No. HP: ${requesterPhone || '-'}\n` +
+                    `Armada: ${vehicleNames}\n` +
+                    `Tujuan: ${destination}\n` +
+                    `Keperluan: ${purpose || '-'}\n` +
+                    `Penumpang: ${passengerCount} Orang\n` +
+                    `Jadwal: ${new Date(startDate).toLocaleString('id-ID')} s/d ${new Date(endDate).toLocaleString('id-ID')}\n` +
+                    `Token: ${token}\n\n` +
+                    (waLink ? `*Hubungi Pemesan:* ${waLink}\n\n` : '') +
+                    `_Sistem Manajemen Aset_`;
 
-                    for (const person of finalRecipients) {
-                        try {
-                            await whatsappService.sendMessage(person.phone, adminMsg);
-                            // Add System Notification
-                            await createNotification(
-                                person.id,
-                                'Booking Bus Baru',
-                                `Booking bus baru dari ${requesterLabel} untuk ${vehicleNames}.`,
-                                'INFO',
-                                '/kendaraan/booking-bus'
-                            );
-                        } catch (waError) {
-                            console.error(`[Bus Booking] Staff WA Failed for ${person.name}:`, waError.message);
-                        }
+                await notifyUsersAndSarprasGroup(finalRecipients, adminMsg);
+
+                for (const person of finalRecipients) {
+                    try {
+                        // Add System Notification
+                        await createNotification(
+                            person.id,
+                            'Booking Bus Baru',
+                            `Booking bus baru dari ${requesterLabel} untuk ${vehicleNames}.`,
+                            'INFO',
+                            '/kendaraan/booking-bus'
+                        );
+                    } catch (waError) {
+                        console.error(`[Bus Booking] Staff Notification Failed for ${person.name}:`, waError.message);
                     }
                 }
             } catch (notifErr) {
@@ -713,15 +713,7 @@ const checkUnassignedBusDriverReminders = async (req = null, res = null) => {
         });
 
         if (staffKendaraan.length === 0) {
-            console.warn('[Bus Booking] Tidak ditemukan pengguna dengan posisi Staff Kendaraan.');
-            if (res) {
-                return res.json({
-                    success: false,
-                    message: 'Tidak ditemukan pengguna dengan posisi Staff Kendaraan.',
-                    reminders: []
-                });
-            }
-            return;
+            console.warn('[Bus Booking] Tidak ditemukan pengguna dengan posisi Staff Kendaraan. Melanjutkan notifikasi ke grup Sarpras.');
         }
 
         const domainUrl = process.env.VITE_API_URL 
@@ -845,6 +837,13 @@ const checkUnassignedBusDriverReminders = async (req = null, res = null) => {
                 }
             }
 
+            try {
+                await sendToSarprasGroup(waMsg);
+                waSentCount++;
+            } catch (groupErr) {
+                console.error(`[Bus Booking] Group WA reminder failed for booking #${booking.id}:`, groupErr.message);
+            }
+
             sentUnassignedReminderCache.add(cacheKey);
 
             remindersSent.push({
@@ -923,33 +922,21 @@ const publicConfirmBooking = async (req, res) => {
             }
         });
 
-        if (staffKendaraan.length > 0) {
-            const tripDate = new Date(booking.startDate).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' });
-            let staffMsg = '';
-            if (decision === 'JADI') {
-                staffMsg = `Bismillah.\n✅ *KONFIRMASI JADWAL BUS (FIX)*\n\n` +
-                    `Alhamdulillah! Pemesan *${booking.requesterName}* telah mengonfirmasi bahwa jadwal bus ke *${booking.destination}* pada hari *${tripDate}* tetap *TETAP JADI*.\n\n` +
-                    `🚌 *Armada*: ${booking.vehicle.name} (${booking.vehicle.plateNumber})\n` +
-                    `👤 *Driver*: ${booking.driver?.name || '_Belum ditentukan_'}\n\n` +
-                    `Mohon dipastikan armada dan personil dalam kondisi prima. Jazakallah Khairan.\n_Sistem Manajemen Aset_`;
-            } else {
-                staffMsg = `Bismillah.\n❌ *PEMBATALAN JADWAL BUS*\n\n` +
-                    `Informasi: Pemesan *${booking.requesterName}* telah *MEMBATALKAN* jadwal bus ke *${booking.destination}* untuk hari *${tripDate}*.\n\n` +
-                    `Armada *${booking.vehicle.name}* (${booking.vehicle.plateNumber}) kini tersedia kembali (Status: Tersedia) untuk unit lain yang membutuhkan. Syukron.\n_Sistem Manajemen Aset_`;
-            }
-
-            for (const staff of staffKendaraan) {
-                try {
-                    if (decision === 'JADI') {
-                        await whatsappService.sendMessage(staff.phone, staffMsg);
-                    } else {
-                        await whatsappService.sendMessage(staff.phone, staffMsg);
-                    }
-                } catch (err) {
-                    console.error(`[Bus Booking] Staff WA Failed for ${staff.name}:`, err.message);
-                }
-            }
+        const tripDate = new Date(booking.startDate).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' });
+        let staffMsg = '';
+        if (decision === 'JADI') {
+            staffMsg = `Bismillah.\n✅ *KONFIRMASI JADWAL BUS (FIX)*\n\n` +
+                `Alhamdulillah! Pemesan *${booking.requesterName}* telah mengonfirmasi bahwa jadwal bus ke *${booking.destination}* pada hari *${tripDate}* tetap *TETAP JADI*.\n\n` +
+                `🚌 *Armada*: ${booking.vehicle.name} (${booking.vehicle.plateNumber})\n` +
+                `👤 *Driver*: ${booking.driver?.name || '_Belum ditentukan_'}\n\n` +
+                `Mohon dipastikan armada dan personil dalam kondisi prima. Jazakallah Khairan.\n_Sistem Manajemen Aset_`;
+        } else {
+            staffMsg = `Bismillah.\n❌ *PEMBATALAN JADWAL BUS*\n\n` +
+                `Informasi: Pemesan *${booking.requesterName}* telah *MEMBATALKAN* jadwal bus ke *${booking.destination}* untuk hari *${tripDate}*.\n\n` +
+                `Armada *${booking.vehicle.name}* (${booking.vehicle.plateNumber}) kini tersedia kembali (Status: Tersedia) untuk unit lain yang membutuhkan. Syukron.\n_Sistem Manajemen Aset_`;
         }
+
+        await notifyUsersAndSarprasGroup(staffKendaraan, staffMsg);
 
         res.json({ message: `Konfirmasi ${decision} berhasil dicatat.`, status: decision === 'JADI' ? 'CONFIRMED' : 'CANCELLED' });
     } catch (error) {
@@ -987,8 +974,6 @@ const checkUnpaidBusInvoices = async () => {
             }
         });
 
-        if (recipients.length === 0) return;
-
         // Build summary message
         let hasReminders = false;
         let summaryMsg = `Bismillah.\n⚠️ *LAPORAN TAGIHAN BUS MENUNGGAK* ⚠️\n\n` +
@@ -1010,25 +995,7 @@ const checkUnpaidBusInvoices = async () => {
 
         summaryMsg += `_Mohon segera dilakukan penagihan/koordinasi. Syukron._`;
 
-        for (const staff of recipients) {
-            try {
-                let daftar_tagihan = '';
-                unpaidBookings.forEach((b) => {
-                    const ageDays = Math.floor((now - new Date(b.completedAt)) / (1000 * 60 * 60 * 24));
-                    if (ageDays >= 7 && (ageDays - 7) % 3 === 0) {
-                        daftar_tagihan += `🔹 *${b.vehicle.name}* (${new Date(b.startDate).toLocaleDateString('id-ID')})\n` +
-                            `  👤 ${b.requesterName}\n` +
-                            `  💰 Rp ${b.totalBill?.toLocaleString('id-ID')}\n` +
-                            `  ⏳ Tertunda: ${ageDays} hari\n\n`;
-                    }
-                });
-
-                await whatsappService.sendMessage(staff.phone, summaryMsg);
-                console.log(`[Bus Revenue] Overdue reminder sent to ${staff.name}`);
-            } catch (e) {
-                console.error(`[Bus Revenue] Failed sending to ${staff.phone}:`, e.message);
-            }
-        }
+        await notifyUsersAndSarprasGroup(recipients, summaryMsg);
     } catch (err) {
         console.error('[Bus Revenue] Overdue Check Error:', err);
     }
@@ -1132,27 +1099,18 @@ const completeBusBooking = async (req, res) => {
                         }
                     });
 
-                    if (finStaffs.length > 0) {
-                        const finMsg = `Bismillah.\n💰 *PENDAPATAN BUS MASUK*\n\n` +
-                            `Bismillah, pemberitahuan tagihan baru untuk penggunaan bus:\n\n` +
-                            `👤 *Pemesan*: ${booking.requesterName}\n` +
-                            `🏢 *Unit*: ${booking.unit || '-'}\n` +
-                            `📍 *Tujuan*: ${booking.destination}\n` +
-                            `📅 *Tanggal*: ${new Date(booking.startDate).toLocaleDateString('id-ID')}\n` +
-                            `🛣️ *Jarak*: ${kmVal} KM\n` +
-                            `---------------------------\n` +
-                            `💰 *TAGIHAN: Rp ${billAmount.toLocaleString('id-ID')}*
-\n` +
-                            `_Mohon dipantau pengadministrasiannya. Syukron._`;
+                    const finMsg = `Bismillah.\n💰 *PENDAPATAN BUS MASUK*\n\n` +
+                        `Bismillah, pemberitahuan tagihan baru untuk penggunaan bus:\n\n` +
+                        `👤 *Pemesan*: ${booking.requesterName}\n` +
+                        `🏢 *Unit*: ${booking.unit || '-'}\n` +
+                        `📍 *Tujuan*: ${booking.destination}\n` +
+                        `📅 *Tanggal*: ${new Date(booking.startDate).toLocaleDateString('id-ID')}\n` +
+                        `🛣️ *Jarak*: ${kmVal} KM\n` +
+                        `---------------------------\n` +
+                        `💰 *TAGIHAN: Rp ${billAmount.toLocaleString('id-ID')}*\n` +
+                        `_Mohon dipantau pengadministrasiannya. Syukron._`;
 
-                        for (const staff of finStaffs) {
-                            try {
-                                await whatsappService.sendMessage(staff.phone, finMsg);
-                            } catch (err) {
-                                console.error(`[Bus Finance] WA Failed for ${staff.name}:`, err.message);
-                            }
-                        }
-                    }
+                    await notifyUsersAndSarprasGroup(finStaffs, finMsg);
                 } catch (e) {
                     console.error('[Bus Finance Notif] Failed:', e.message);
                 }

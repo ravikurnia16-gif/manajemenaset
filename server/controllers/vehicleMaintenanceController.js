@@ -1,6 +1,7 @@
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
 const { sendMessage } = require('../services/whatsappService');
+const { sendToSarprasGroup, notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { generateDocumentNumber } = require('../services/documentNumberingService');
 const { generateVerificationQR } = require('../services/officePdfService');
 const crypto = require('crypto');
@@ -494,11 +495,7 @@ exports.createMaintenanceRequest = async (req, res) => {
                     `Keluhan: _${description}_\n\n` +
                     `Mohon untuk ditinjau dan disetujui melalui Aplikasi Manajemen Aset. Terima kasih.`;
 
-                for (const kabid of kabidUsers) {
-                    if (kabid.phone) {
-                        await sendMessage(kabid.phone, msgKabid);
-                    }
-                }
+                await notifyUsersAndSarprasGroup(kabidUsers, msgKabid);
 
                 // 2. Notifikasi Estimasi Biaya ke Position Staff Keuangan dan Administrasi
                 const financeUsers = await prisma.user.findMany({
@@ -709,6 +706,7 @@ exports.approveMaintenanceRequest = async (req, res) => {
                         console.error(`[SPK Notify Staff/PIC Error] Failed sending to ${recipient.name}:`, err.message);
                     }
                 }
+                await sendToSarprasGroup(msgStaff);
             } catch (notifyErr) {
                 console.error('[Vehicle SPK Approval Notify Error]:', notifyErr.message);
             }
@@ -1095,7 +1093,9 @@ exports.checkHybridReminderNotifications = async () => {
             }
         });
 
-        if (recipients.length === 0) return;
+        if (recipients.length === 0) {
+            console.log('[Hybrid Reminder] No personal recipient phones found; sending to Sarpras group.');
+        }
 
         let globalDelay = 0;
         for (const { vehicle, alerts } of alertVehicles) {
@@ -1130,6 +1130,7 @@ exports.checkHybridReminderNotifications = async () => {
                     }
                 }, globalDelay);
             }
+            sendToSarprasGroup(message).catch(() => {});
 
             try {
                 await prisma.vehicle.update({

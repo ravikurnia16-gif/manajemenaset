@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
     Car, Calendar, MapPin, Info, CheckCircle, XCircle,
-    Clock, Gauge, Fuel, User, Plus, Search, X, Lock, Edit,
+    Clock, Gauge, Fuel, Zap, User, Plus, Search, X, Lock, Edit,
     ArrowRight, ChevronRight, ChevronLeft, AlertCircle, Trash2,
     Users, LogIn, LogOut, Receipt, Navigation2, Loader2, History, Camera, Image as ImageIcon
 } from 'lucide-react';
@@ -17,6 +17,12 @@ import {
     sanitizeOdometerInput,
     compareOdometerProgression
 } from '../../utils/odometerUtils';
+import {
+    isElectricVehicle,
+    parseBatteryPercent,
+    sanitizeBatteryPercentInput,
+    getEnergyConditionMeta
+} from '../../utils/vehicleEnergyUtils';
 
 import VehicleChecklistTab from './components/VehicleChecklistTab';
 import VehicleDiscrepancyTab from './components/VehicleDiscrepancyTab';
@@ -43,6 +49,19 @@ const VehicleBooking = () => {
     const [vTypeFilter, setVTypeFilter] = useState('ALL');
 
     const user = JSON.parse(localStorage.getItem('user') || '{}') || {};
+
+    const resolveBookingVehicle = (booking) => {
+        if (!booking) return {};
+        const matched = vehicles.find(v => v.id === booking.vehicleId);
+        if (!matched) return booking.vehicle || {};
+        return {
+            ...matched,
+            ...(booking.vehicle || {}),
+            fuelType: booking.vehicle?.fuelType || matched.fuelType,
+            type: booking.vehicle?.type || matched.type,
+            odometerDigits: booking.vehicle?.odometerDigits ?? matched.odometerDigits
+        };
+    };
     const [currentUserProfile, setCurrentUserProfile] = useState(null);
     const [hideSanctionBanner, setHideSanctionBanner] = useState(false);
     const [hideViolationsBanner, setHideViolationsBanner] = useState(false);
@@ -801,14 +820,20 @@ const VehicleBooking = () => {
         try {
             const finalLocation = actionPayload.returnLocation === 'Lainnya' ? actionPayload.customLocation : actionPayload.returnLocation;
             const bookingId = bookingData.id;
+            const targetVehicle = resolveBookingVehicle(bookingData);
+            const isElectric = isElectricVehicle(targetVehicle);
+            const parsedBatteryPct = isElectric ? parseBatteryPercent(actionPayload.fuelCondition) : null;
+            const normalizedFuelCondition = isElectric && parsedBatteryPct !== null
+                ? `${parsedBatteryPct}%`
+                : actionPayload.fuelCondition;
 
             // Construct FormData
             const fd = new FormData();
             fd.append('endKm', parseInt(actionPayload.km));
             fd.append('tripNotes', actionPayload.notes || '');
-            fd.append('fuelRefill', actionPayload.fuelRefill);
-            fd.append('fuelPrice', actionPayload.fuelRefill ? (actionPayload.fuelPrice || 0) : 0);
-            if (actionPayload.fuelCondition) fd.append('fuelCondition', actionPayload.fuelCondition);
+            fd.append('fuelRefill', isElectric ? false : actionPayload.fuelRefill);
+            fd.append('fuelPrice', isElectric ? 0 : (actionPayload.fuelRefill ? (actionPayload.fuelPrice || 0) : 0));
+            if (normalizedFuelCondition) fd.append('fuelCondition', normalizedFuelCondition);
             if (picToNotify?.id) fd.append('notifyLowFuelPicId', picToNotify.id);
             if (finalLocation) fd.append('returnLocation', finalLocation);
             fd.append('hasIncident', actionPayload.hasIncident);
@@ -859,11 +884,13 @@ const VehicleBooking = () => {
             // If user chose to notify PIC via WhatsApp
             if (picToNotify && picToNotify.phone) {
                 const cleanPhone = picToNotify.phone.replace(/[^0-9]/g, '').replace(/^0/, '62');
-                const vName = bookingData.vehicle?.name || bookingData.vehicle?.licensePlate || 'kendaraan operasional';
-                const vPlate = bookingData.vehicle?.licensePlate ? ` (${bookingData.vehicle.licensePlate})` : '';
-                const condLabel = actionPayload.fuelCondition === 'LOW' ? 'di bawah 1/4 (< 1/4)' : 'antara 1/4 s.d. 1/2';
+                const vName = bookingData.vehicle?.name || bookingData.vehicle?.plateNumber || bookingData.vehicle?.licensePlate || 'kendaraan operasional';
+                const plate = bookingData.vehicle?.plateNumber || bookingData.vehicle?.licensePlate;
+                const vPlate = plate ? ` (${plate})` : '';
                 const borrowerName = user.name || 'Peminjam';
-                const waMessage = `Assalamu'alaikum Warahmatullahi Wabarakatuh, Ustadz ${picToNotify.name || 'PIC'}.\n\nMohon bantuannya untuk pengisian BBM kendaraan *${vName}${vPlate}*.\n\nPerjalanan telah saya selesaikan via aplikasi, dengan kondisi BBM saat ini: *${condLabel}*.\n\nPeminjam: ${borrowerName}\nJazakumullahu khairan wa barakallahu fiik.`;
+                const waMessage = isElectric
+                    ? `Assalamu'alaikum Warahmatullahi Wabarakatuh, Ustadz ${picToNotify.name || 'PIC'}.\n\nMohon bantuannya untuk pengisian daya (cas) kendaraan listrik *${vName}${vPlate}*.\n\nPerjalanan telah saya selesaikan via aplikasi, dengan Kondisi Daya Kendaraan saat ini: *${normalizedFuelCondition || '-'}*.\n\nPeminjam: ${borrowerName}\nJazakumullahu khairan wa barakallahu fiik.`
+                    : `Assalamu'alaikum Warahmatullahi Wabarakatuh, Ustadz ${picToNotify.name || 'PIC'}.\n\nMohon bantuannya untuk pengisian BBM kendaraan *${vName}${vPlate}*.\n\nPerjalanan telah saya selesaikan via aplikasi, dengan kondisi BBM saat ini: *${normalizedFuelCondition === 'LOW' ? 'di bawah 1/4 (< 1/4)' : 'antara 1/4 s.d. 1/2'}*.\n\nPeminjam: ${borrowerName}\nJazakumullahu khairan wa barakallahu fiik.`;
                 const waUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(waMessage)}`;
                 window.open(waUrl, '_blank');
             }
@@ -905,13 +932,33 @@ const VehicleBooking = () => {
                 }
             }
 
-            const currentVehicle = vehicles.find(v => v.id === showActionModal.data.vehicleId) || showActionModal.data.vehicle || {};
+            const currentVehicle = resolveBookingVehicle(showActionModal.data);
             const vType = (currentVehicle.type || '').toLowerCase();
             const isMotor = vType.includes('motor');
             const isNonMotorVehicle = !isMotor;
-            const isFuelBelowHalf = actionData.fuelCondition === 'LOW' || actionData.fuelCondition === 'MEDIUM';
+            const isElectric = isElectricVehicle(currentVehicle);
 
-            if (isNonMotorVehicle && isFuelBelowHalf) {
+            let normalizedActionPayload = { ...actionData };
+            let isEnergyBelowHalf = false;
+
+            if (isElectric) {
+                const batteryPct = parseBatteryPercent(actionData.fuelCondition);
+                if (batteryPct === null) {
+                    showToast('Kondisi Daya Kendaraan (%) wajib diisi dengan angka 0 - 100.', 'error');
+                    return;
+                }
+                normalizedActionPayload = {
+                    ...actionData,
+                    fuelRefill: false,
+                    fuelPrice: 0,
+                    fuelCondition: `${batteryPct}%`
+                };
+                isEnergyBelowHalf = batteryPct <= 50;
+            } else {
+                isEnergyBelowHalf = actionData.fuelCondition === 'LOW' || actionData.fuelCondition === 'MEDIUM';
+            }
+
+            if (isNonMotorVehicle && isEnergyBelowHalf) {
                 // Determine PIC list
                 let picList = [];
                 if (currentVehicle.pics && currentVehicle.pics.length > 0) {
@@ -932,16 +979,17 @@ const VehicleBooking = () => {
                 setShowLowFuelModal({
                     booking: showActionModal.data,
                     vehicle: currentVehicle,
-                    fuelCondition: actionData.fuelCondition,
-                    actionPayload: { ...actionData },
+                    isElectric,
+                    fuelCondition: normalizedActionPayload.fuelCondition,
+                    actionPayload: normalizedActionPayload,
                     pics: picList,
                     selectedPicId: picList[0]?.id || ''
                 });
                 return;
             }
 
-            // Normal flow if not low fuel or not car/bus
-            await executeEndTrip(showActionModal.data, actionData);
+            // Normal flow if not low fuel/battery or not car/bus
+            await executeEndTrip(showActionModal.data, normalizedActionPayload);
 
         } catch (err) { 
             showToast('Gagal memvalidasi data: ' + err.message, 'error'); 
@@ -984,13 +1032,25 @@ const VehicleBooking = () => {
                     return;
                 }
             }
+            const editVehicle = resolveBookingVehicle(showActionModal.data);
+            const isEditElectric = isElectricVehicle(editVehicle);
+            let normalizedEditCond = undefined;
+            if (isEditElectric && actionData.fuelCondition !== undefined && actionData.fuelCondition !== null && String(actionData.fuelCondition).trim() !== '') {
+                const pct = parseBatteryPercent(actionData.fuelCondition);
+                if (pct === null) {
+                    showToast('Persentase Kondisi Daya Kendaraan harus antara 0 - 100.', 'error');
+                    return;
+                }
+                normalizedEditCond = `${pct}%`;
+            }
             setSubmitting(true);
             await api.put(`/vehicles/booking/${showActionModal.data.id}/history`, {
                 startKm: actionData.startKm,
                 endKm: actionData.endKm,
-                fuelRefill: actionData.fuelRefill,
-                fuelLiters: actionData.fuelRefill ? (actionData.fuelLiters || null) : null,
-                fuelPrice: actionData.fuelRefill ? (actionData.fuelPrice || 0) : 0,
+                fuelRefill: isEditElectric ? false : actionData.fuelRefill,
+                fuelLiters: isEditElectric ? null : (actionData.fuelRefill ? (actionData.fuelLiters || null) : null),
+                fuelPrice: isEditElectric ? 0 : (actionData.fuelRefill ? (actionData.fuelPrice || 0) : 0),
+                ...(normalizedEditCond !== undefined ? { fuelCondition: normalizedEditCond } : {}),
                 tripNotes: actionData.tripNotes,
                 returnLocation: actionData.returnLocation
             });
@@ -1579,19 +1639,21 @@ const VehicleBooking = () => {
                                                 </div>
                                                 <div className="bg-slate-50 p-2 rounded-xl border border-slate-100">
                                                     <div className="flex items-center gap-1.5 text-[9px] font-bold text-slate-400 uppercase tracking-tighter mb-0.5">
-                                                        <Fuel size={10} className="text-orange-500" />
-                                                        BBM
+                                                        {isElectricVehicle(v)
+                                                            ? <><Zap size={10} className="text-emerald-500" /> Daya</>
+                                                            : <><Fuel size={10} className="text-orange-500" /> BBM</>}
                                                     </div>
-                                                    <div className="flex items-center justify-between">
+                                                    <div className="flex items-center justify-between gap-1">
                                                         <div className="text-xs font-bold text-slate-700">{v.fuelType || '-'}</div>
-                                                        {v.lastFuelCondition && (
-                                                            <div className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${v.lastFuelCondition === 'LOW' ? 'bg-red-100 text-red-600' :
-                                                                v.lastFuelCondition === 'MEDIUM' ? 'bg-amber-100 text-amber-600' :
-                                                                    'bg-green-100 text-green-600'
-                                                                }`}>
-                                                                {v.lastFuelCondition === 'LOW' ? '< 1/4' : v.lastFuelCondition === 'MEDIUM' ? '1/4 - 1/2' : '> 1/2'}
-                                                            </div>
-                                                        )}
+                                                        {(() => {
+                                                            const meta = getEnergyConditionMeta(v.lastFuelCondition, v);
+                                                            if (!meta) return null;
+                                                            return (
+                                                                <div className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${meta.badgeClass}`}>
+                                                                    {meta.label}
+                                                                </div>
+                                                            );
+                                                        })()}
                                                     </div>
                                                 </div>
                                             </div>
@@ -2483,7 +2545,20 @@ const VehicleBooking = () => {
                                                     <button
                                                         disabled={submitting}
                                                         onClick={() => {
-                                                            setActionData({ ...actionData, km: '' });
+                                                            setActionData({
+                                                                ...actionData,
+                                                                km: '',
+                                                                notes: '',
+                                                                fuelRefill: false,
+                                                                fuelPrice: '',
+                                                                fuelCondition: null,
+                                                                returnLocation: '',
+                                                                customLocation: '',
+                                                                photo: null,
+                                                                photoPreview: null,
+                                                                hasIncident: false,
+                                                                incidentNotes: ''
+                                                            });
                                                             setShowActionModal({ type: 'END', data: b });
                                                         }}
                                                         className="flex-1 py-2.5 bg-green-600 text-white rounded-xl text-xs font-bold hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50"
@@ -2608,7 +2683,20 @@ const VehicleBooking = () => {
                                                                 <button
                                                                     disabled={submitting}
                                                                     onClick={() => {
-                                                                        setActionData({ ...actionData, km: '' });
+                                                                        setActionData({
+                                                                            ...actionData,
+                                                                            km: '',
+                                                                            notes: '',
+                                                                            fuelRefill: false,
+                                                                            fuelPrice: '',
+                                                                            fuelCondition: null,
+                                                                            returnLocation: '',
+                                                                            customLocation: '',
+                                                                            photo: null,
+                                                                            photoPreview: null,
+                                                                            hasIncident: false,
+                                                                            incidentNotes: ''
+                                                                        });
                                                                         setShowActionModal({ type: 'END', data: b });
                                                                     }}
                                                                     className="px-3 py-1.5 bg-green-600 text-white rounded-lg text-xs font-bold hover:shadow-lg transition-all flex items-center gap-1 disabled:opacity-50"
@@ -2771,7 +2859,13 @@ const VehicleBooking = () => {
                                                 <div className="pt-2 border-t border-slate-200 flex flex-col gap-1.5">
                                                     <div className="flex flex-wrap gap-2">
                                                         <div className="text-[10px] font-bold text-slate-400 uppercase">Trip: {b.startKm || '?'} - {b.endKm || '?'} km</div>
-                                                        {b.fuelRefill && (
+                                                        {isElectricVehicle(resolveBookingVehicle(b)) ? (
+                                                            b.fuelCondition && (
+                                                                <span className="bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded text-[9px] font-bold border border-emerald-200">
+                                                                    ⚡ Daya Akhir: {getEnergyConditionMeta(b.fuelCondition, true)?.label || b.fuelCondition}
+                                                                </span>
+                                                            )
+                                                        ) : b.fuelRefill && (
                                                             <span className="bg-orange-50 text-orange-600 px-1.5 py-0.5 rounded text-[9px] font-bold border border-orange-100">BBM: Rp {b.fuelPrice.toLocaleString()}</span>
                                                         )}
                                                     </div>
@@ -2792,7 +2886,7 @@ const VehicleBooking = () => {
                                                 {b.status === 'COMPLETED' && canManageBooking && (
                                                     <button
                                                         onClick={() => {
-                                                            setActionData({ ...actionData, startKm: b.startKm || '', endKm: b.endKm || '', fuelRefill: !!b.fuelRefill, fuelLiters: b.fuelLiters || '', fuelPrice: b.fuelPrice || '', tripNotes: b.tripNotes || '', returnLocation: b.returnLocation || '' });
+                                                            setActionData({ ...actionData, startKm: b.startKm || '', endKm: b.endKm || '', fuelRefill: !!b.fuelRefill, fuelLiters: b.fuelLiters || '', fuelPrice: b.fuelPrice || '', fuelCondition: parseBatteryPercent(b.fuelCondition) !== null ? String(parseBatteryPercent(b.fuelCondition)) : (b.fuelCondition || ''), tripNotes: b.tripNotes || '', returnLocation: b.returnLocation || '' });
                                                             setShowActionModal({ type: 'EDIT_HISTORY', data: b });
                                                         }}
                                                         className="flex-1 py-2 bg-amber-50 text-amber-500 rounded-xl text-xs font-bold hover:bg-amber-100 transition-all border border-amber-100"
@@ -2855,7 +2949,18 @@ const VehicleBooking = () => {
                                                                 <MapPin size={10} /> POS: {b.returnLocation}
                                                             </div>
                                                         )}
-                                                        {b.fuelRefill ? (
+                                                        {isElectricVehicle(resolveBookingVehicle(b)) ? (() => {
+                                                            const meta = getEnergyConditionMeta(b.fuelCondition, true);
+                                                            return meta ? (
+                                                                <div className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border border-emerald-200 ${meta.badgeClass}`}>
+                                                                    <Zap size={10} /> Daya Akhir: {meta.label}
+                                                                </div>
+                                                            ) : (
+                                                                <div className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded text-[10px] font-bold border border-emerald-200">
+                                                                    <Zap size={10} /> Kendaraan Listrik
+                                                                </div>
+                                                            );
+                                                        })() : b.fuelRefill ? (
                                                             <div className="inline-flex items-center gap-1 bg-orange-50 text-orange-600 px-2 py-0.5 rounded text-[10px] font-bold border border-orange-100">
                                                                 <Fuel size={10} /> Isi BBM {b.fuelPrice > 0 ? `(Rp ${b.fuelPrice.toLocaleString()})` : ''}
                                                             </div>
@@ -2897,7 +3002,7 @@ const VehicleBooking = () => {
                                                             {b.status === 'COMPLETED' && canManageBooking && (
                                                                 <button
                                                                     onClick={() => {
-                                                                        setActionData({ ...actionData, startKm: b.startKm || '', endKm: b.endKm || '', fuelRefill: !!b.fuelRefill, fuelLiters: b.fuelLiters || '', fuelPrice: b.fuelPrice || '', tripNotes: b.tripNotes || '', returnLocation: b.returnLocation || '' });
+                                                                        setActionData({ ...actionData, startKm: b.startKm || '', endKm: b.endKm || '', fuelRefill: !!b.fuelRefill, fuelLiters: b.fuelLiters || '', fuelPrice: b.fuelPrice || '', fuelCondition: parseBatteryPercent(b.fuelCondition) !== null ? String(parseBatteryPercent(b.fuelCondition)) : (b.fuelCondition || ''), tripNotes: b.tripNotes || '', returnLocation: b.returnLocation || '' });
                                                                         setShowActionModal({ type: 'EDIT_HISTORY', data: b });
                                                                     }}
                                                                     className="p-1.5 text-slate-400 hover:text-amber-500 transition-colors"
@@ -4164,6 +4269,10 @@ const VehicleBooking = () => {
             {
                 showActionModal && createPortal(
                     (() => {
+                        const modalVehicle = resolveBookingVehicle(showActionModal.data);
+                        const isModalElectric = isElectricVehicle(modalVehicle);
+                        const isModalMotor = (modalVehicle?.type || '').toLowerCase().includes('motor');
+                        const parsedEndBatteryPct = isModalElectric ? parseBatteryPercent(actionData.fuelCondition) : null;
                         const startCurrentOdometer = showActionModal.data?.vehicle?.odometer || 0;
                         const startOdoDigits = resolveOdometerDigits(showActionModal.data?.vehicle);
                         const startHasInput = actionData.km !== '' && actionData.km !== null && actionData.km !== undefined;
@@ -4371,7 +4480,7 @@ const VehicleBooking = () => {
                                                             { key: 'brakes', label: '🛑 Rem & Kemudi Normal' },
                                                             { key: 'lights', label: '💡 Lampu & Sein Aktif' },
                                                             { key: 'tires', label: '🛞 Tekanan Ban Aman' },
-                                                            { key: 'fuel', label: '⛽ BBM Memadai' },
+                                                            { key: 'fuel', label: isModalElectric ? '⚡ Daya Baterai Memadai' : '⛽ BBM Memadai' },
                                                             { key: 'cleanliness', label: '🧼 Bodi & Kaca Layak' }
                                                         ].map(item => (
                                                             <label
@@ -4557,81 +4666,155 @@ const VehicleBooking = () => {
                                                     )}
                                                 </div>
 
-                                                {/* Fuel Section */}
-                                                <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
-                                                    <div className="flex items-center justify-between gap-2">
-                                                        <div className="flex items-center gap-2 font-bold text-sm text-slate-700">
-                                                            <Fuel size={16} className="text-orange-500 shrink-0" />
-                                                            Isi BBM di Perjalanan?
+                                                {/* Energy / Fuel Section */}
+                                                {isModalElectric ? (
+                                                    <div className="p-4 bg-emerald-50/60 rounded-xl border border-emerald-200 space-y-3">
+                                                        <div className="flex items-center justify-between gap-2">
+                                                            <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase">
+                                                                <Zap size={15} className="text-emerald-600 shrink-0" />
+                                                                Kondisi Daya Kendaraan (%) <span className="text-red-500">* WAJIB</span>
+                                                            </label>
+                                                            {parsedEndBatteryPct !== null && (
+                                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                                                    parsedEndBatteryPct < 25 ? 'bg-red-100 text-red-700' :
+                                                                        parsedEndBatteryPct <= 50 ? 'bg-amber-100 text-amber-700' :
+                                                                            'bg-emerald-100 text-emerald-700'
+                                                                }`}>
+                                                                    {parsedEndBatteryPct}%
+                                                                </span>
+                                                            )}
                                                         </div>
-                                                        <div
-                                                            onClick={() => setActionData({ ...actionData, fuelRefill: !actionData.fuelRefill })}
-                                                            className={`w-12 h-6 shrink-0 rounded-full p-1 cursor-pointer transition-colors ${actionData.fuelRefill ? 'bg-green-500' : 'bg-slate-300'}`}
-                                                        >
-                                                            <div className={`w-4 h-4 bg-white rounded-full transition-transform ${actionData.fuelRefill ? 'translate-x-6' : 'translate-x-0'}`} />
-                                                        </div>
-                                                    </div>
 
-                                                    {actionData.fuelRefill && (
-                                                        <div className="animate-in slide-in-from-top-2 duration-200 mt-4 space-y-3">
-                                                            <div className="grid grid-cols-1 gap-3">
-                                                                <div>
-                                                                    <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Total Biaya (Rp)</label>
-                                                                    <div className="relative">
-                                                                        <Receipt className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                                                                        <input
-                                                                            type="number"
-                                                                            className="w-full bg-white border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-sm font-bold"
-                                                                            placeholder="Rp 0"
-                                                                            value={actionData.fuelPrice}
-                                                                            onChange={e => setActionData({ ...actionData, fuelPrice: e.target.value })}
-                                                                        />
-                                                                    </div>
+                                                        <div className="relative">
+                                                            <input
+                                                                type="number"
+                                                                min="0"
+                                                                max="100"
+                                                                inputMode="numeric"
+                                                                className="w-full bg-white border border-emerald-200 rounded-xl pl-4 pr-12 py-3 text-lg font-black text-slate-800 focus:ring-2 focus:ring-emerald-500 outline-none"
+                                                                placeholder="Masukkan persentase (0 - 100)"
+                                                                value={actionData.fuelCondition ?? ''}
+                                                                onChange={e => setActionData({ ...actionData, fuelCondition: sanitizeBatteryPercentInput(e.target.value) })}
+                                                            />
+                                                            <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-black text-emerald-600">%</span>
+                                                        </div>
+
+                                                        {parsedEndBatteryPct !== null && (
+                                                            <div className="w-full h-2.5 bg-white rounded-full overflow-hidden border border-emerald-100">
+                                                                <div
+                                                                    className={`h-full transition-all duration-300 ${
+                                                                        parsedEndBatteryPct < 25 ? 'bg-red-500' :
+                                                                            parsedEndBatteryPct <= 50 ? 'bg-amber-500' :
+                                                                                'bg-emerald-500'
+                                                                    }`}
+                                                                    style={{ width: `${parsedEndBatteryPct}%` }}
+                                                                />
+                                                            </div>
+                                                        )}
+
+                                                        <div className="grid grid-cols-5 gap-1.5">
+                                                            {[10, 25, 50, 75, 100].map(pctVal => (
+                                                                <button
+                                                                    key={pctVal}
+                                                                    type="button"
+                                                                    onClick={() => setActionData({ ...actionData, fuelCondition: String(pctVal) })}
+                                                                    className={`py-1.5 rounded-lg border text-[11px] font-bold transition-all ${
+                                                                        parsedEndBatteryPct === pctVal
+                                                                            ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                                                                            : 'bg-white border-emerald-200 text-slate-600 hover:bg-emerald-100/50'
+                                                                    }`}
+                                                                >
+                                                                    {pctVal}%
+                                                                </button>
+                                                            ))}
+                                                        </div>
+
+                                                        {parsedEndBatteryPct !== null && parsedEndBatteryPct <= 50 && (
+                                                            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
+                                                                {!isModalMotor
+                                                                    ? <>Daya baterai &le; 50%: Setelah menekan <strong>Selesaikan Perjalanan</strong>, Anda akan diminta memilih apakah ingin mengisi daya sendiri atau menyampaikan ke PIC kendaraan.</>
+                                                                    : <>Daya baterai {parsedEndBatteryPct}% (&le; 50%): Mohon pastikan pengisian daya (cas) atau koordinasikan dengan PIC setelah parkir.</>}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                ) : (
+                                                    <>
+                                                        <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <div className="flex items-center gap-2 font-bold text-sm text-slate-700">
+                                                                    <Fuel size={16} className="text-orange-500 shrink-0" />
+                                                                    Isi BBM di Perjalanan?
+                                                                </div>
+                                                                <div
+                                                                    onClick={() => setActionData({ ...actionData, fuelRefill: !actionData.fuelRefill })}
+                                                                    className={`w-12 h-6 shrink-0 rounded-full p-1 cursor-pointer transition-colors ${actionData.fuelRefill ? 'bg-green-500' : 'bg-slate-300'}`}
+                                                                >
+                                                                    <div className={`w-4 h-4 bg-white rounded-full transition-transform ${actionData.fuelRefill ? 'translate-x-6' : 'translate-x-0'}`} />
                                                                 </div>
                                                             </div>
-                                                        </div>
-                                                    )}
-                                                </div>
 
-                                                <div>
-                                                    <label className="block text-xs font-bold text-slate-500 uppercase mb-2">
-                                                        Kondisi BBM Saat Ini <span className="text-red-500">* WAJIB</span>
-                                                    </label>
-                                                    <div className="grid grid-cols-3 gap-2">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setActionData({ ...actionData, fuelCondition: 'LOW' })}
-                                                            className={`py-2 px-1 rounded-xl border text-[10px] sm:text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${actionData.fuelCondition === 'LOW' ? 'bg-red-50 border-red-500 text-red-700 shadow-sm' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
-                                                                }`}
-                                                        >
-                                                            <div className={`w-3 h-3 rounded-full ${actionData.fuelCondition === 'LOW' ? 'bg-red-500' : 'bg-slate-300'}`}></div>
-                                                            &lt; 1/4
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setActionData({ ...actionData, fuelCondition: 'MEDIUM' })}
-                                                            className={`py-2 px-1 rounded-xl border text-[10px] sm:text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${actionData.fuelCondition === 'MEDIUM' ? 'bg-amber-50 border-amber-500 text-amber-700 shadow-sm' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
-                                                                }`}
-                                                        >
-                                                            <div className={`w-3 h-3 rounded-full ${actionData.fuelCondition === 'MEDIUM' ? 'bg-amber-500' : 'bg-slate-300'}`}></div>
-                                                            1/4 - 1/2
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setActionData({ ...actionData, fuelCondition: 'HIGH' })}
-                                                            className={`py-2 px-1 rounded-xl border text-[10px] sm:text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${actionData.fuelCondition === 'HIGH' ? 'bg-green-50 border-green-500 text-green-700 shadow-sm' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
-                                                                }`}
-                                                        >
-                                                            <div className={`w-3 h-3 rounded-full ${actionData.fuelCondition === 'HIGH' ? 'bg-green-500' : 'bg-slate-300'}`}></div>
-                                                            &gt; 1/2
-                                                        </button>
-                                                    </div>
-                                                    {(actionData.fuelCondition === 'LOW' || actionData.fuelCondition === 'MEDIUM') && (
-                                                        <p className="mt-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
-                                                            BBM di bawah 1/2: Setelah menekan <strong>Selesaikan Perjalanan</strong>, Anda akan diminta memilih apakah ingin mengisi BBM sendiri atau menyampaikan ke PIC kendaraan.
-                                                        </p>
-                                                    )}
-                                                </div>
+                                                            {actionData.fuelRefill && (
+                                                                <div className="animate-in slide-in-from-top-2 duration-200 mt-4 space-y-3">
+                                                                    <div className="grid grid-cols-1 gap-3">
+                                                                        <div>
+                                                                            <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Total Biaya (Rp)</label>
+                                                                            <div className="relative">
+                                                                                <Receipt className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
+                                                                                <input
+                                                                                    type="number"
+                                                                                    className="w-full bg-white border border-slate-200 rounded-lg pl-9 pr-3 py-2 text-sm font-bold"
+                                                                                    placeholder="Rp 0"
+                                                                                    value={actionData.fuelPrice}
+                                                                                    onChange={e => setActionData({ ...actionData, fuelPrice: e.target.value })}
+                                                                                />
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                        </div>
+
+                                                        <div>
+                                                            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">
+                                                                Kondisi BBM Saat Ini <span className="text-red-500">* WAJIB</span>
+                                                            </label>
+                                                            <div className="grid grid-cols-3 gap-2">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setActionData({ ...actionData, fuelCondition: 'LOW' })}
+                                                                    className={`py-2 px-1 rounded-xl border text-[10px] sm:text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${actionData.fuelCondition === 'LOW' ? 'bg-red-50 border-red-500 text-red-700 shadow-sm' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                                                                        }`}
+                                                                >
+                                                                    <div className={`w-3 h-3 rounded-full ${actionData.fuelCondition === 'LOW' ? 'bg-red-500' : 'bg-slate-300'}`}></div>
+                                                                    &lt; 1/4
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setActionData({ ...actionData, fuelCondition: 'MEDIUM' })}
+                                                                    className={`py-2 px-1 rounded-xl border text-[10px] sm:text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${actionData.fuelCondition === 'MEDIUM' ? 'bg-amber-50 border-amber-500 text-amber-700 shadow-sm' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                                                                        }`}
+                                                                >
+                                                                    <div className={`w-3 h-3 rounded-full ${actionData.fuelCondition === 'MEDIUM' ? 'bg-amber-500' : 'bg-slate-300'}`}></div>
+                                                                    1/4 - 1/2
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setActionData({ ...actionData, fuelCondition: 'HIGH' })}
+                                                                    className={`py-2 px-1 rounded-xl border text-[10px] sm:text-xs font-bold flex flex-col items-center justify-center gap-1 transition-all ${actionData.fuelCondition === 'HIGH' ? 'bg-green-50 border-green-500 text-green-700 shadow-sm' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                                                                        }`}
+                                                                >
+                                                                    <div className={`w-3 h-3 rounded-full ${actionData.fuelCondition === 'HIGH' ? 'bg-green-500' : 'bg-slate-300'}`}></div>
+                                                                    &gt; 1/2
+                                                                </button>
+                                                            </div>
+                                                            {!isModalMotor && (actionData.fuelCondition === 'LOW' || actionData.fuelCondition === 'MEDIUM') && (
+                                                                <p className="mt-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 font-medium">
+                                                                    BBM di bawah 1/2: Setelah menekan <strong>Selesaikan Perjalanan</strong>, Anda akan diminta memilih apakah ingin mengisi BBM sendiri atau menyampaikan ke PIC kendaraan.
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    </>
+                                                )}
 
                                                 <div>
                                                     <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Posisi Terakhir Kendaraan</label>
@@ -4703,7 +4886,28 @@ const VehicleBooking = () => {
                                                         </div>
                                                     </div>
                                                 </div>
-                                                {/* Fuel Section in EDIT_HISTORY */}
+                                                {/* Energy / Fuel Section in EDIT_HISTORY */}
+                                                {isModalElectric ? (
+                                                    <div className="p-4 bg-emerald-50/60 rounded-xl border border-emerald-200 space-y-3">
+                                                        <label className="flex items-center gap-2 text-xs font-bold text-slate-700 uppercase">
+                                                            <Zap size={15} className="text-emerald-600" />
+                                                            Kondisi Daya Kendaraan (%)
+                                                        </label>
+                                                        <div className="relative">
+                                                            <input
+                                                                type="number"
+                                                                min="0"
+                                                                max="100"
+                                                                inputMode="numeric"
+                                                                className="w-full bg-white border border-emerald-200 rounded-lg pl-3 pr-10 py-2 text-sm font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
+                                                                placeholder="0 - 100"
+                                                                value={actionData.fuelCondition ?? ''}
+                                                                onChange={e => setActionData({ ...actionData, fuelCondition: sanitizeBatteryPercentInput(e.target.value) })}
+                                                            />
+                                                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-emerald-600">%</span>
+                                                        </div>
+                                                    </div>
+                                                ) : (
                                                 <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
                                                     <div className="flex items-center justify-between mb-2">
                                                         <div className="flex items-center gap-2 font-bold text-sm text-slate-700">
@@ -4748,6 +4952,7 @@ const VehicleBooking = () => {
                                                         <p className="text-xs text-slate-400 italic">Tidak ada pengisian BBM untuk perjalanan ini.</p>
                                                     )}
                                                 </div>
+                                                )}
                                                 <div>
                                                     <label className="block text-[10px] font-bold text-slate-500 uppercase mb-2">Lokasi Akhir & Catatan</label>
                                                     <input
@@ -4828,7 +5033,7 @@ const VehicleBooking = () => {
                                         {showActionModal.type === 'END' && (
                                             <button
                                                 type="button"
-                                                disabled={!actionData.km || !actionData.fuelCondition || !actionData.returnLocation || (actionData.returnLocation === 'Lainnya' && !actionData.customLocation) || (actionData.hasIncident && (!actionData.photo || !actionData.incidentNotes?.trim())) || submitting}
+                                                disabled={!actionData.km || (isModalElectric ? parsedEndBatteryPct === null : !actionData.fuelCondition) || !actionData.returnLocation || (actionData.returnLocation === 'Lainnya' && !actionData.customLocation) || (actionData.hasIncident && (!actionData.photo || !actionData.incidentNotes?.trim())) || submitting}
                                                 onClick={handleEndTrip}
                                                 className="w-full py-3 bg-green-600 text-white rounded-xl font-bold hover:bg-green-700 disabled:opacity-50 transition-all shadow-lg shadow-green-200 flex items-center justify-center gap-2 active:scale-[0.99]"
                                             >
@@ -4943,8 +5148,27 @@ const VehicleBooking = () => {
                                                 return (prog.valid ? prog.distance : 0).toLocaleString();
                                             })()} KM
                                         </div>
-                                        <div className="text-slate-500">BBM Refill:</div>
-                                        <div className="text-right font-bold text-green-700">{showDetailModal.fuelRefill ? `Rp ${showDetailModal.fuelPrice?.toLocaleString()}` : 'TIDAK'}</div>
+                                        {isElectricVehicle(resolveBookingVehicle(showDetailModal)) ? (
+                                            <>
+                                                <div className="text-slate-500">Kondisi Daya Akhir:</div>
+                                                <div className="text-right font-bold text-emerald-700">
+                                                    {getEnergyConditionMeta(showDetailModal.fuelCondition, true)?.label || '-'}
+                                                </div>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <div className="text-slate-500">BBM Refill:</div>
+                                                <div className="text-right font-bold text-green-700">{showDetailModal.fuelRefill ? `Rp ${showDetailModal.fuelPrice?.toLocaleString()}` : 'TIDAK'}</div>
+                                                {showDetailModal.fuelCondition && (
+                                                    <>
+                                                        <div className="text-slate-500">Kondisi BBM Akhir:</div>
+                                                        <div className="text-right font-bold text-green-700">
+                                                            {getEnergyConditionMeta(showDetailModal.fuelCondition, false)?.label || showDetailModal.fuelCondition}
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </>
+                                        )}
                                         <div className="text-slate-500">Posisi Akhir:</div>
                                         <div className="text-right font-bold text-green-700">{showDetailModal.returnLocation || '-'}</div>
                                     </div>
@@ -4999,25 +5223,41 @@ const VehicleBooking = () => {
                 document.body
             )}
 
-            {/* Low BBM Warning Modal */}
+            {/* Low BBM / Low Battery Warning Modal */}
             {showLowFuelModal && createPortal(
+                (() => {
+                    const isLowElectric = !!showLowFuelModal.isElectric;
+                    const lowBatteryPct = isLowElectric ? parseBatteryPercent(showLowFuelModal.fuelCondition) : null;
+                    const allowContinueAnyway = isLowElectric
+                        ? (lowBatteryPct !== null && lowBatteryPct >= 25)
+                        : showLowFuelModal.fuelCondition === 'MEDIUM';
+                    const plateDisplay = showLowFuelModal.vehicle?.plateNumber || showLowFuelModal.vehicle?.licensePlate || '';
+                    return (
                 <div className="fixed inset-0 z-[90] flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto overscroll-contain animate-in fade-in duration-300">
                     <div className="bg-white rounded-2xl sm:rounded-3xl w-full max-w-md modal-panel-safe flex flex-col overflow-hidden my-auto shadow-2xl relative animate-in zoom-in-95 duration-300 border border-slate-100">
                         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 sm:p-7 modal-footer-safe space-y-4">
                             <div className="w-14 h-14 sm:w-16 sm:h-16 bg-amber-50 rounded-2xl flex items-center justify-center mx-auto shadow-inner border border-amber-100">
-                                <Fuel size={30} className="text-amber-500 animate-pulse" />
+                                {isLowElectric
+                                    ? <Zap size={30} className="text-amber-500 animate-pulse" />
+                                    : <Fuel size={30} className="text-amber-500 animate-pulse" />}
                             </div>
 
                             <div className="text-center space-y-2">
                                 <span className="inline-block px-3 py-1 bg-amber-100 text-amber-800 text-[11px] font-black rounded-full uppercase tracking-wider">
-                                    BBM di Bawah Setengah (½)
+                                    {isLowElectric ? 'Daya Kendaraan ≤ 50%' : 'BBM di Bawah Setengah (½)'}
                                 </span>
-                                <h3 className="text-lg sm:text-xl font-black text-slate-800 tracking-tight">Perhatian Pengisian BBM</h3>
+                                <h3 className="text-lg sm:text-xl font-black text-slate-800 tracking-tight">
+                                    {isLowElectric ? 'Perhatian Pengisian Daya Kendaraan' : 'Perhatian Pengisian BBM'}
+                                </h3>
                                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                                    Jazakumullahu khairan telah menggunakan armada <strong className="text-slate-800 font-bold">{showLowFuelModal.vehicle?.name || 'kendaraan'}</strong> ({showLowFuelModal.vehicle?.licensePlate || ''}).
+                                    Jazakumullahu khairan telah menggunakan armada <strong className="text-slate-800 font-bold">{showLowFuelModal.vehicle?.name || 'kendaraan'}</strong> ({plateDisplay}).
                                 </p>
                                 <p className="text-xs text-slate-500 bg-amber-50/70 border border-amber-200/60 rounded-xl p-3 text-left">
-                                    Indikator BBM saat ini berada pada posisi <strong className="text-amber-700">{showLowFuelModal.fuelCondition === 'LOW' ? '< 1/4 tangki' : '1/4 - 1/2 tangki'}</strong>. Demi kesiapan armada berikutnya, mohon isi BBM atau koordinasikan dengan PIC.
+                                    {isLowElectric ? (
+                                        <>Indikator Kondisi Daya Kendaraan saat ini berada pada <strong className="text-amber-700">{showLowFuelModal.fuelCondition}</strong>. Demi kesiapan armada berikutnya, mohon lakukan pengisian daya (cas) atau koordinasikan dengan PIC.</>
+                                    ) : (
+                                        <>Indikator BBM saat ini berada pada posisi <strong className="text-amber-700">{showLowFuelModal.fuelCondition === 'LOW' ? '< 1/4 tangki' : '1/4 - 1/2 tangki'}</strong>. Demi kesiapan armada berikutnya, mohon isi BBM atau koordinasikan dengan PIC.</>
+                                    )}
                                 </p>
                             </div>
 
@@ -5072,39 +5312,49 @@ const VehicleBooking = () => {
                                 </button>
                             </div>
 
-                            {/* Section: Isi Sendiri */}
+                            {/* Section: Isi Sendiri / Cas Sendiri */}
                             <div className="pt-2 space-y-2">
                                 <button
                                     type="button"
                                     onClick={() => {
                                         setShowLowFuelModal(null);
                                         setShowActionModal(null);
-                                        showToast('Silakan bawa armada ke SPBU terlebih dahulu. Lakukan "Selesaikan Perjalanan" setelah pengisian BBM selesai.', 'info');
+                                        showToast(
+                                            isLowElectric
+                                                ? 'Silakan isi daya (cas) kendaraan terlebih dahulu. Lakukan "Selesaikan Perjalanan" setelah pengisian selesai.'
+                                                : 'Silakan bawa armada ke SPBU terlebih dahulu. Lakukan "Selesaikan Perjalanan" setelah pengisian BBM selesai.',
+                                            'info'
+                                        );
                                     }}
                                     className="w-full py-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2"
                                 >
-                                    <Fuel size={14} className="text-amber-500" />
-                                    Opsi 2: Saya Mau Isi BBM Sendiri Sekarang (Tunda Selesai)
+                                    {isLowElectric ? <Zap size={14} className="text-emerald-500" /> : <Fuel size={14} className="text-amber-500" />}
+                                    {isLowElectric
+                                        ? 'Opsi 2: Saya Mau Isi Daya (Cas) Sendiri Sekarang (Tunda Selesai)'
+                                        : 'Opsi 2: Saya Mau Isi BBM Sendiri Sekarang (Tunda Selesai)'}
                                 </button>
 
-                                {/* Pilihan 3: Hanya muncul jika kondisi BBM 1/4 - 1/2 (MEDIUM). Jika < 1/4 (LOW), opsi ini tidak ada */}
-                                {showLowFuelModal.fuelCondition === 'MEDIUM' && (
+                                {/* Pilihan 3: Hanya muncul jika kondisi 25%–50% / 1/4 - 1/2. Jika < 25% / LOW, opsi ini tidak ada */}
+                                {allowContinueAnyway && (
                                     <button
                                         type="button"
                                         disabled={submitting}
                                         onClick={() => {
-                                            // Langsung selesaikan tanpa chat PIC
                                             executeEndTrip(showLowFuelModal.booking, showLowFuelModal.actionPayload, null);
                                         }}
                                         className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl font-semibold text-xs transition-all flex items-center justify-center gap-2 border border-slate-200"
                                     >
-                                        Tetap Selesaikan Perjalanan (BBM Masih Cukup)
+                                        {isLowElectric
+                                            ? 'Tetap Selesaikan Perjalanan (Daya Masih Cukup)'
+                                            : 'Tetap Selesaikan Perjalanan (BBM Masih Cukup)'}
                                     </button>
                                 )}
                             </div>
                         </div>
                     </div>
-                </div>,
+                </div>
+                    );
+                })(),
                 document.body
             )}
 

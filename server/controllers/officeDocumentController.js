@@ -24,6 +24,7 @@ const mammoth = require('mammoth');
 const crypto = require('crypto');
 const axios = require('axios');
 const whatsappService = require('../services/whatsappService');
+const { notifyUsersAndSarprasGroup } = require('../utils/sarprasGroupNotification');
 const { createNotification } = require('./notificationController');
 const sharp = require('sharp');
 const path = require('path');
@@ -558,19 +559,18 @@ exports.submitForApproval = async (req, res) => {
 
         res.json(updated);
 
-        // --- NOTIFIKASI WHATSAPP KE KABID SARPRAS ---
+        // --- NOTIFIKASI WHATSAPP KE KABID SARPRAS + GRUP SARPRAS ---
         (async () => {
             try {
                 const kabid = await prisma.user.findFirst({
                     where: { position: { contains: 'Kepala Bidang Sarana' } }
                 });
 
-                if (kabid && kabid.phone) {
-                    const docTypeLabel = updated.type.replace(/_/g, ' ');
-                    const waMessage = `*NOTIFIKASI E-OFFICE*\n\nHalo Pak ${kabid.name},\n\nAda dokumen baru yang diajukan untuk ditandatangani:\n\n- *Jenis*: ${docTypeLabel}\n- *Judul*: ${updated.subject}\n- *Pengaju*: ${updated.author.name}\n\nSilakan cek aplikasi untuk melakukan tanda tangan elektronik. Terima kasih.`;
-                    
-                    await whatsappService.sendMessage(kabid.phone, waMessage);
-                }
+                const docTypeLabel = updated.type.replace(/_/g, ' ');
+                const kabidName = kabid?.name || 'Kepala Bidang Sarana';
+                const waMessage = `*NOTIFIKASI E-OFFICE*\n\nHalo Pak ${kabidName},\n\nAda dokumen baru yang diajukan untuk ditandatangani:\n\n- *Jenis*: ${docTypeLabel}\n- *Judul*: ${updated.subject}\n- *Pengaju*: ${updated.author.name}\n\nSilakan cek aplikasi untuk melakukan tanda tangan elektronik. Terima kasih.`;
+
+                await notifyUsersAndSarprasGroup(kabid?.phone ? [kabid] : [], waMessage);
             } catch (err) {
                 console.error('[E-Office Notif Error]', err);
             }
