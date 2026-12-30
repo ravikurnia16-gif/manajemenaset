@@ -567,14 +567,6 @@ exports.startTrip = async (req, res) => {
         if (!booking) return res.status(404).json({ error: 'Booking tidak ditemukan' });
         if (booking.userId !== req.user.id && booking.driverId !== req.user.id) return res.status(403).json({ error: 'Akses ditolak' });
 
-        const isElectric = isElectricVehicle(booking.vehicle);
-        const effectiveFuelRefill = isElectric ? false : isFuelRefill;
-        const fuelCondCheck = normalizeFuelCondition(fuelCondition, isElectric);
-        if (!fuelCondCheck.valid) {
-            return res.status(400).json({ error: fuelCondCheck.error });
-        }
-        const normalizedFuelCondition = fuelCondCheck.value;
-
         const currentOdometer = booking.vehicle.odometer || 0;
         const odoDigits = resolveOdometerDigits(booking.vehicle);
         const inputKmCheck = validateOdometerValue(startKm, odoDigits, 'Kilometer awal');

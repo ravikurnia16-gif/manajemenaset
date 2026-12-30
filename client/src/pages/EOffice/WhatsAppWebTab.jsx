@@ -76,7 +76,7 @@ export default function WhatsAppWebTab() {
         try {
             const res = await api.get(`/whatsapp/web/chats/${encodeURIComponent(chatId)}/messages`, {
                 params: { limit: 30 },
-                timeout: 15000,
+                timeout: 20000,
                 signal: controller.signal
             });
             if (activeMsgReqSeqRef.current !== seq) return;
@@ -113,7 +113,13 @@ export default function WhatsAppWebTab() {
                 { message: replyText.trim() }
             );
             if (res.data?.message) {
-                setMessages((prev) => [...prev, res.data.message]);
+                const sentMsg = res.data.message;
+                setMessages((prev) => [...prev, sentMsg]);
+                setChats((prev) => prev.map((c) => (
+                    c.id === selectedChat.id
+                        ? { ...c, lastMessage: String(sentMsg.body || '').slice(0, 120), timestamp: sentMsg.timestamp || c.timestamp }
+                        : c
+                )));
             }
             setReplyText('');
             setTimeout(() => {
